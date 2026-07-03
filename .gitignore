@@ -1,0 +1,11 @@
+# Rust build artifacts
+/target
+
+# Backup files from rustfmt and friends
+**/*.rs.bk
+
+# Debugger / profiler output
+*.pdb
+
+# Personal (non-shared) Claude Code settings; the shared settings.json is committed
+.claude/settings.local.json

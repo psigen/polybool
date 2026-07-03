@@ -1,0 +1,27 @@
+[package]
+name = "polybool"
+version = "0.0.0"
+edition = "2021"
+# 1.86 for f64::next_up / next_down (used by the interval filter).
+rust-version = "1.86"
+description = "Exact 2D boolean operations on regions bounded by line segments and circular arcs"
+license = "MIT"
+repository = "https://github.com/psigen/polybool"
+readme = "README.md"
+keywords = ["geometry", "boolean", "polygon", "arc", "cad"]
+categories = ["mathematics", "graphics"]
+
+# Zero required upstream dependencies. Everything (wide integer, interval filter,
+# one-root numbers, predicates, sweep, PRNG) is implemented in-house. Optional
+# features below are all off by default; a default `cargo build` pulls nothing
+# but core/alloc/std. See docs/internals/exact-arithmetic.md for the rationale.
+[dependencies]
+
+[features]
+default = ["std"]
+std = []
+
+[dev-dependencies]
+
+[profile.release]
+debug = true
