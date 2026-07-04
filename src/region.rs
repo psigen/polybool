@@ -103,6 +103,38 @@ impl<T: Scalar> Region<T> {
         self.signed_area_2x().to_f64() * 0.5
     }
 
+    /// Union with another region (`self ∪ other`).
+    pub fn union<R: RegionSource<Scalar = T>>(
+        &self,
+        other: &R,
+    ) -> Result<Region<T>, crate::boolean::Error> {
+        crate::boolean::boolean(self, other, crate::boolean::Op::Union)
+    }
+
+    /// Intersection with another region (`self ∩ other`).
+    pub fn intersection<R: RegionSource<Scalar = T>>(
+        &self,
+        other: &R,
+    ) -> Result<Region<T>, crate::boolean::Error> {
+        crate::boolean::boolean(self, other, crate::boolean::Op::Intersection)
+    }
+
+    /// Difference (`self − other`).
+    pub fn difference<R: RegionSource<Scalar = T>>(
+        &self,
+        other: &R,
+    ) -> Result<Region<T>, crate::boolean::Error> {
+        crate::boolean::boolean(self, other, crate::boolean::Op::Difference)
+    }
+
+    /// Symmetric difference (`self ⊕ other`).
+    pub fn xor<R: RegionSource<Scalar = T>>(
+        &self,
+        other: &R,
+    ) -> Result<Region<T>, crate::boolean::Error> {
+        crate::boolean::boolean(self, other, crate::boolean::Op::Xor)
+    }
+
     /// Exact point-in-region test by the non-zero winding rule (line-only).
     ///
     /// Uses the half-open crossing convention, so it is consistent for query

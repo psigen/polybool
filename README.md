@@ -40,22 +40,26 @@ See the [internals documentation](docs/internals/) for the full story.
 
 ## Example
 
-What works today — building regions and exact queries:
-
 ```rust
-use polybool::region::{Contour, Region};
+use polybool::Region;
 
-// A 10×10 square with a 4×4 hole. Outer contour CCW = solid; inner CW = hole.
-let mut region = Region::polygon(vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]);
-region.push(Contour::polygon(vec![[3.0, 7.0], [7.0, 7.0], [7.0, 3.0], [3.0, 3.0]])); // CW → hole
+// Two overlapping 4×4 squares.
+let a = Region::polygon(vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]]);
+let b = Region::polygon(vec![[2.0, 2.0], [6.0, 2.0], [6.0, 6.0], [2.0, 6.0]]);
 
-assert!(region.contains_point(&1.0, &1.0));   // in the solid ring
-assert!(!region.contains_point(&5.0, &5.0));  // inside the hole → outside the region
-assert_eq!(region.area_f64(), 84.0);          // 100 − 16
+let union = a.union(&b).unwrap();
+assert_eq!(union.area_f64(), 28.0);   // 16 + 16 − 4 overlap
+
+let xor = a.xor(&b).unwrap();
+assert_eq!(xor.contours.len(), 2);    // outer boundary + a hole around the overlap
+
+// Regions can have holes and be queried directly.
+assert!(union.contains_point(&1.0, &1.0));
 ```
 
-The top-level boolean API (`region.union(&other)`, `intersection`, `difference`,
-`xor`) is being built on the validated sweep engine — see [Status](#status).
+All four operations — `union`, `intersection`, `difference`, `xor` — are
+available on straight-edged regions today; circular arcs are next (see
+[Status](#status)).
 
 ## Status
 
@@ -70,10 +74,13 @@ next builds on it. **Complete and tested (zero dependencies, clippy-clean):**
   exact `contains_point` and area.
 - The plane sweep — validated against a brute-force reference over ~10,000 random
   trials plus rectangles, grids, and concurrency.
+- **The four boolean operations on straight-edged regions** — union,
+  intersection, difference, XOR, with holes, multiple pieces, self-intersection
+  rejection, and collinear-overlap handling. Validated by a membership oracle
+  (~1M point checks over 400 random pairs) and exact area identities.
 
-**In progress:** winding-number labeling and the four boolean operations
-(lines), then circular-arc support. See [docs/README.md](docs/README.md) for the
-per-milestone breakdown.
+**In progress:** circular-arc support (one-root numbers, arc predicates). See
+[docs/README.md](docs/README.md) for the per-milestone breakdown.
 
 ## Documentation
 

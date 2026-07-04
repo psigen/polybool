@@ -121,6 +121,24 @@ impl EPoint {
             && (&p.y * &q.w).cmp(&(&q.y * &p.w)) == Ordering::Equal
     }
 
+    /// The midpoint of two points, exactly.
+    pub fn midpoint(p: &EPoint, q: &EPoint) -> EPoint {
+        // ((px·qw + qx·pw), (py·qw + qy·pw), 2·pw·qw)
+        let x = &(&p.x * &q.w) + &(&q.x * &p.w);
+        let y = &(&p.y * &q.w) + &(&q.y * &p.w);
+        let w = &(&Exact::from_i64(2) * &p.w) * &q.w;
+        EPoint::homogeneous(x, y, w)
+    }
+
+    /// The affine direction vector of `p → q`, scaled by the (positive) common
+    /// denominator `p.w·q.w`, i.e. `(qx·pw − px·qw, qy·pw − py·qw)`. Direction and
+    /// sign are preserved (the scale factor is positive).
+    pub fn direction(p: &EPoint, q: &EPoint) -> (Exact, Exact) {
+        let dx = &(&q.x * &p.w) - &(&p.x * &q.w);
+        let dy = &(&q.y * &p.w) - &(&p.y * &q.w);
+        (dx, dy)
+    }
+
     /// Lossy affine `f64` view (debug/hints only).
     pub fn to_f64(&self) -> (f64, f64) {
         let w = self.w.to_f64();

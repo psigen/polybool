@@ -26,6 +26,11 @@ Built incrementally against the milestone plan. Currently complete:
   brute-force O(n²) reference over ~10,000 random trials plus rectangles/grids.
   Handles verticals and concurrency. See
   [internals/sweep-and-labeling.md](internals/sweep-and-labeling.md).
+- **M5–M7** — the four boolean operations on straight-edged regions: validity
+  checking, arrangement + exact winding classification, and reconnection into
+  oriented contours (with holes, multiple pieces, and collinear-overlap
+  handling). Validated by a membership oracle and exact area identities. See
+  [internals/boolean.md](internals/boolean.md).
 
 All of the above with **zero dependencies** and clippy-clean under `-D warnings`.
-41 tests passing.
+50 tests passing.

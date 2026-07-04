@@ -15,6 +15,12 @@
 
 #![forbid(unsafe_code)]
 
+pub mod boolean;
+
+pub use boolean::{boolean, Op};
+pub use region::{Contour, Region};
+pub use traits::{ContourSource, RegionSource};
+
 pub mod exact;
 pub mod geom;
 pub mod int;
