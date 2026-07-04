@@ -298,6 +298,72 @@ impl BigInt {
         r
     }
 
+    /// Number of significant bits (0 for zero).
+    pub fn bit_length(&self) -> u64 {
+        match self.mag.last() {
+            None => 0,
+            Some(&top) => (self.mag.len() as u64 - 1) * 32 + (32 - top.leading_zeros() as u64),
+        }
+    }
+
+    /// Floor division by `2^k` for a **non-negative** value (drops the low `k`
+    /// bits). Only used on non-negative values (isqrt internals).
+    pub fn shr_floor(&self, k: u32) -> BigInt {
+        debug_assert!(self.sign() != Ordering::Less, "shr_floor on negative");
+        if self.is_zero() || k == 0 {
+            return self.clone();
+        }
+        let limb_shift = (k / 32) as usize;
+        let bit_shift = k % 32;
+        if limb_shift >= self.mag.len() {
+            return BigInt::zero();
+        }
+        let src = &self.mag[limb_shift..];
+        let mut out = Vec::with_capacity(src.len());
+        if bit_shift == 0 {
+            out.extend_from_slice(src);
+        } else {
+            for i in 0..src.len() {
+                let lo = src[i] >> bit_shift;
+                let hi = if i + 1 < src.len() {
+                    src[i + 1] << (32 - bit_shift)
+                } else {
+                    0
+                };
+                out.push(lo | hi);
+            }
+        }
+        let mut r = BigInt { neg: false, mag: out };
+        r.normalize();
+        r
+    }
+
+    /// Floor integer square root: the largest `r ≥ 0` with `r² ≤ self`.
+    /// Requires `self ≥ 0`. Exact (no floating point), by the classic bit-by-bit
+    /// method — the kernel enabling rigorous `√s` bounds for arc predicates.
+    pub fn isqrt(&self) -> BigInt {
+        assert!(self.sign() != Ordering::Less, "isqrt of a negative value");
+        if self.is_zero() {
+            return BigInt::zero();
+        }
+        // Highest even power of two ≤ self: bit = 2^(2·⌊(bitlen−1)/2⌋).
+        let shift = ((self.bit_length() - 1) / 2) * 2;
+        let mut bit = BigInt::one().shl_bits(shift as u32);
+        let mut num = self.clone();
+        let mut res = BigInt::zero();
+        while !bit.is_zero() {
+            let rb = &res + &bit;
+            if num.cmp(&rb) != Ordering::Less {
+                num = &num - &rb;
+                res = &res.shr_floor(1) + &bit;
+            } else {
+                res = res.shr_floor(1);
+            }
+            bit = bit.shr_floor(2);
+        }
+        res
+    }
+
     /// Lossy conversion to `f64`, for interval-filter bridging and debugging.
     pub fn to_f64(&self) -> f64 {
         // Accumulate from most-significant limb; fine for filter/hint purposes.
@@ -518,6 +584,63 @@ mod tests {
             let v = bi(rng.range_i64(-1_000_000, 1_000_000) as i128);
             let k = (rng.next_u64() % 40) as u32;
             assert_eq!(v.shl_bits(k).shr_bits_exact(k), v);
+        }
+    }
+
+    #[test]
+    fn bit_length_and_shr_floor() {
+        assert_eq!(BigInt::zero().bit_length(), 0);
+        assert_eq!(bi(1).bit_length(), 1);
+        assert_eq!(bi(255).bit_length(), 8);
+        assert_eq!(bi(256).bit_length(), 9);
+        assert_eq!(bi(1i128 << 40).bit_length(), 41);
+        // shr_floor = floor(n / 2^k) for non-negative.
+        assert_eq!(bi(15).shr_floor(1), bi(7));
+        assert_eq!(bi(15).shr_floor(2), bi(3));
+        assert_eq!(bi(1i128 << 40).shr_floor(40), bi(1));
+        assert_eq!(bi(1i128 << 40).shr_floor(41), bi(0));
+        assert_eq!(bi(0).shr_floor(5), bi(0));
+    }
+
+    #[test]
+    fn isqrt_small_and_boundaries() {
+        for n in 0i128..1000 {
+            let r = bi(n).isqrt();
+            let rv = {
+                // recover the i128 via f64 is unsafe; compare via r*r and (r+1)*(r+1).
+                let rr = &r * &r;
+                let r1 = &r + &BigInt::one();
+                let r1r1 = &r1 * &r1;
+                assert!(rr.cmp(&bi(n)) != Ordering::Greater, "r²≤n fails at {n}");
+                assert!(r1r1.cmp(&bi(n)) == Ordering::Greater, "(r+1)²>n fails at {n}");
+                r
+            };
+            let _ = rv;
+        }
+        // Perfect squares.
+        assert_eq!(bi(144).isqrt(), bi(12));
+        assert_eq!(bi(1_000_000).isqrt(), bi(1000));
+        // 2^100 is a perfect square (2^50)².
+        let two = bi(2);
+        let mut p50 = BigInt::one();
+        for _ in 0..50 {
+            p50 = &p50 * &two;
+        }
+        let p100 = &p50 * &p50;
+        assert_eq!(p100.isqrt(), p50);
+        // One less than a perfect square → r = base − 1.
+        assert_eq!((&p100 - &BigInt::one()).isqrt(), &p50 - &BigInt::one());
+    }
+
+    #[test]
+    fn isqrt_random_property() {
+        let mut rng = SplitMix64::new(0x59A7);
+        for _ in 0..100_000 {
+            let n = bi(rng.range_i64(0, 1_000_000_000_000) as i128);
+            let r = n.isqrt();
+            assert!((&r * &r).cmp(&n) != Ordering::Greater);
+            let r1 = &r + &BigInt::one();
+            assert!((&r1 * &r1).cmp(&n) == Ordering::Greater);
         }
     }
 

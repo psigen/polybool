@@ -41,3 +41,34 @@ impl SplitMix64 {
         (lo as i128 + r as i128) as i64
     }
 }
+
+/// Run a (test) body with a hard wall-clock deadline: fails fast with a clear
+/// panic if it overruns, instead of pegging the CPU indefinitely. Use it to wrap
+/// heavy property/fuzz tests so a future runaway (e.g. an unbounded refinement
+/// loop) is reported in seconds rather than hanging. Zero-dependency (std only).
+///
+/// A panic inside `f` is propagated faithfully. If `f` overruns, its worker
+/// thread is abandoned (it stops when the test process exits — pair with an
+/// external `timeout` for a hard process kill; see `tools/test.sh`).
+pub fn deadline<F>(secs: u64, f: F)
+where
+    F: FnOnce() + Send + 'static,
+{
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::time::Duration;
+    let (tx, rx) = channel::<()>();
+    let handle = std::thread::spawn(move || {
+        f();
+        let _ = tx.send(());
+    });
+    match rx.recv_timeout(Duration::from_secs(secs)) {
+        Ok(()) => handle.join().expect("test body panicked"),
+        // Sender dropped without sending ⇒ f panicked; join re-raises it.
+        Err(RecvTimeoutError::Disconnected) => {
+            handle.join().expect("test body panicked");
+        }
+        Err(RecvTimeoutError::Timeout) => {
+            panic!("test exceeded {secs}s deadline — likely a hang or runaway loop");
+        }
+    }
+}

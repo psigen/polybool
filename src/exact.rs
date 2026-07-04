@@ -143,6 +143,35 @@ impl Exact {
         }
     }
 
+    /// Exact halving (`self / 2`).
+    pub fn half(&self) -> Exact {
+        Exact { mantissa: self.mantissa.clone(), exp: self.exp - 1 }
+    }
+
+    /// Rigorous dyadic bounds on `√self`: `(lo, hi)` with `lo ≤ √self ≤ hi` and
+    /// `hi − lo ≤ 2^-k` (possibly tighter). Requires `self ≥ 0`. Exact, via
+    /// `BigInt::isqrt` on the integer representation — NOT via `to_f64` (which
+    /// chains roundings at extreme exponents and is unsound for bounds).
+    pub fn sqrt_bounds(&self, k: u32) -> (Exact, Exact) {
+        assert!(self.sign() != Ordering::Less, "sqrt_bounds of negative");
+        if self.is_zero() {
+            return (Exact::zero(), Exact::zero());
+        }
+        // Need exp + 2·keff ≥ 0 so self·2^(2keff) is an integer.
+        let keff = if self.exp < 0 {
+            k.max(((-self.exp) as u32).div_ceil(2))
+        } else {
+            k
+        };
+        let shift = self.exp + 2 * (keff as i32);
+        debug_assert!(shift >= 0);
+        let n = self.mantissa.shl_bits(shift as u32); // = self · 2^(2·keff), an integer
+        let r = n.isqrt(); // floor(√self · 2^keff)
+        let lo = Exact::new(r.clone(), -(keff as i32));
+        let hi = Exact::new(&r + &BigInt::from_i64(1), -(keff as i32));
+        (lo, hi)
+    }
+
     /// Lossy `f64` view (for filters/hints/debug only).
     pub fn to_f64(&self) -> f64 {
         // m · 2^e ; use ldexp-style scaling. Clamp extreme exponents.
@@ -298,6 +327,28 @@ mod tests {
             let a = Exact::from_f64(rng.next_f64() * 1e6 - 5e5);
             assert_eq!(a.normalized().cmp(&a), core::cmp::Ordering::Equal);
         }
+    }
+
+    #[test]
+    fn sqrt_bounds_brackets_and_tightens() {
+        let mut rng = SplitMix64::new(0x5B0);
+        for _ in 0..20_000 {
+            let v = (rng.next_u64() % 1_000_000) as i64;
+            let s = Exact::from_i64(v);
+            for k in [4u32, 12, 24] {
+                let (lo, hi) = s.sqrt_bounds(k);
+                // lo² ≤ s ≤ hi²
+                assert!((&lo * &lo).cmp(&s) != core::cmp::Ordering::Greater, "lo²≤s v={v} k={k}");
+                assert!((&hi * &hi).cmp(&s) != core::cmp::Ordering::Less, "hi²≥s v={v} k={k}");
+                // width ≤ 2^-k
+                let width = &hi - &lo;
+                assert!(width.cmp(&Exact::new(crate::int::BigInt::from_i64(1), -(k as i32) + 1))
+                    != core::cmp::Ordering::Greater, "width v={v} k={k}");
+            }
+        }
+        // Fractional dyadic radicand: √0.25 = 0.5 exactly bracketed.
+        let (lo, hi) = Exact::from_f64(0.25).sqrt_bounds(20);
+        assert!(lo.to_f64() <= 0.5 && 0.5 <= hi.to_f64());
     }
 
     #[test]

@@ -131,6 +131,51 @@ impl OneRoot {
     pub fn to_f64(&self) -> f64 {
         self.p.to_f64() + self.q.to_f64() * self.s.to_f64().max(0.0).sqrt()
     }
+
+    /// Rigorous dyadic enclosure `(lo, hi)` with `lo ≤ p+q√s ≤ hi`, built from
+    /// `Exact::sqrt_bounds` (width shrinks as `k` grows). Exact — the basis for
+    /// [`rational_between`].
+    pub fn enclosure(&self, k: u32) -> (Exact, Exact) {
+        if self.q.sign() == Ordering::Equal || self.s.sign() == Ordering::Equal {
+            return (self.p.clone(), self.p.clone());
+        }
+        let (slo, shi) = self.s.sqrt_bounds(k);
+        match self.q.sign() {
+            Ordering::Greater => (&self.p + &(&self.q * &slo), &self.p + &(&self.q * &shi)),
+            _ => (&self.p + &(&self.q * &shi), &self.p + &(&self.q * &slo)), // q < 0 flips
+        }
+    }
+}
+
+/// A dyadic value strictly between two distinct one-root numbers `a < b`
+/// (possibly in **different** extensions). Caller must ensure `a < b`.
+///
+/// Tries an `f64` midpoint (verified exactly), then refines rigorous enclosures
+/// until they separate and returns their midpoint. Terminates by the
+/// root-separation bound (distinct one-root values are bounded apart).
+pub fn rational_between(a: &OneRoot, b: &OneRoot) -> Exact {
+    // Fast path: f64 midpoint, verified exactly against a and b.
+    let (af, bf) = (a.to_f64(), b.to_f64());
+    if af < bf {
+        let m = Exact::from_f64(0.5 * (af + bf));
+        if m.to_f64().is_finite()
+            && a.compare(&OneRoot::rational(m.clone())) == Ordering::Less
+            && OneRoot::rational(m.clone()).compare(b) == Ordering::Less
+        {
+            return m;
+        }
+    }
+    // Rigorous refinement: widen precision until enclosures are disjoint.
+    let mut k = 16u32;
+    loop {
+        let (_, ahi) = a.enclosure(k);
+        let (blo, _) = b.enclosure(k);
+        if ahi.cmp(&blo) == Ordering::Less {
+            return (&ahi + &blo).half(); // a ≤ ahi < mid < blo ≤ b
+        }
+        assert!(k < 4096, "rational_between runaway (a<b violated?): a={a:?} b={b:?}");
+        k *= 2;
+    }
 }
 
 /// Exact sign of `p + m·√s1 − n·√s2` (comparison across two possibly-different
@@ -146,7 +191,10 @@ pub fn compare_cross(p: &Exact, m: &Exact, s1: &Exact, n: &Exact, s2: &Exact) ->
     // Step 1: X := p + m√s1  (OneRoot in s1).  We want sign(X − n√s2).
     // If n == 0: just sign(X).
     let x = OneRoot::new(p.clone(), m.clone(), s1.clone());
-    if n.sign() == Ordering::Equal {
+    // n√s2 = 0 when n = 0 OR s2 = 0 (a perfect-zero radical). In that case the
+    // whole expression is just X. (Missing the s2 == 0 case caused a mis-signed
+    // result — and a downstream `rational_between` hang — for equal values.)
+    if n.sign() == Ordering::Equal || s2.sign() == Ordering::Equal {
         return x.sign();
     }
     if m.sign() == Ordering::Equal {
@@ -188,6 +236,25 @@ mod tests {
 
     fn e(v: i64) -> Exact {
         Exact::from_i64(v)
+    }
+
+    #[test]
+    fn compare_cross_zero_ext_and_perfect_square() {
+        // The pair that hung: −3 (as −3+(−5)√0) vs −3 (as −19+4√16). As a
+        // compare_cross of a−b: 16 + (−5)√0 − 4√16 = 16 − 16 = 0 → Equal.
+        assert_eq!(compare_cross(&e(16), &e(-5), &e(0), &e(4), &e(16)), Ordering::Equal);
+        // Isolate the ingredients:
+        assert_eq!(OneRoot::new(e(16), e(-5), e(0)).sign(), Ordering::Greater); // = 16
+        assert_eq!(OneRoot::new(e(-3), e(-5), e(0)).sign(), Ordering::Less); // = −3
+        assert_eq!(OneRoot::new(e(-19), e(4), e(16)).sign(), Ordering::Less); // = −3
+        // √16 = 4 exactly.
+        assert_eq!(OneRoot::new(e(0), e(4), e(16)).compare(&OneRoot::rational(e(16))), Ordering::Equal);
+        // The exact case that hung (s2 = 0): −16 + 4√16 − (−5)√0 = 0 → Equal.
+        // Before the fix this returned Greater (n√s2's sign taken as sign(n)).
+        assert_eq!(compare_cross(&e(-16), &e(4), &e(16), &e(-5), &e(0)), Ordering::Equal);
+        // s2 = 0 with a nonzero X must ignore n's sign entirely.
+        assert_eq!(compare_cross(&e(5), &e(0), &e(0), &e(-9), &e(0)), Ordering::Greater); // 5 − 0 = 5
+        assert_eq!(compare_cross(&e(-5), &e(0), &e(0), &e(9), &e(0)), Ordering::Less); // −5 − 0
     }
 
     #[test]
@@ -253,6 +320,77 @@ mod tests {
         assert_eq!(compare_cross(&e(0), &e(1), &e(2), &e(1), &e(2)), Ordering::Equal);
         // 3 + 2√2 (=5.828) vs 4√3 (=6.928) → negative.
         assert_eq!(compare_cross(&e(3), &e(2), &e(2), &e(4), &e(3)), Ordering::Less);
+    }
+
+    #[test]
+    fn enclosure_brackets() {
+        // 1 + 2√3 ≈ 4.4641. Enclosure must bracket it and tighten with k.
+        let v = OneRoot::new(e(1), e(2), e(3));
+        for k in [8u32, 20, 40] {
+            let (lo, hi) = v.enclosure(k);
+            assert_eq!(v.compare(&OneRoot::rational(lo.clone())), Ordering::Greater);
+            assert_eq!(v.compare(&OneRoot::rational(hi.clone())), Ordering::Less);
+        }
+        // Negative q: 5 − 3√3 ≈ −0.196.
+        let w = OneRoot::new(e(5), e(-3), e(3));
+        let (lo, hi) = w.enclosure(30);
+        assert_eq!(w.compare(&OneRoot::rational(lo)), Ordering::Greater);
+        assert_eq!(w.compare(&OneRoot::rational(hi)), Ordering::Less);
+    }
+
+    #[test]
+    fn rational_between_strictly_separates() {
+        // Wrapped in a deadline: a regression that stops `compare_cross` from
+        // returning Equal on equal values would hang this loop, so fail fast.
+        crate::rng::deadline(30, || {
+        let mut rng = SplitMix64::new(0x2B7);
+        for _ in 0..100_000 {
+            // Two one-root numbers, possibly different extensions.
+            let a = OneRoot::new(
+                e(rng.range_i64(-20, 20)),
+                e(rng.range_i64(-20, 20)),
+                e(rng.range_i64(0, 30)),
+            );
+            let b = OneRoot::new(
+                e(rng.range_i64(-20, 20)),
+                e(rng.range_i64(-20, 20)),
+                e(rng.range_i64(0, 30)),
+            );
+            // Order them exactly (skip equal).
+            let ord = compare_cross(
+                &(&a.p - &b.p),
+                &a.q,
+                &a.s,
+                &b.q,
+                &b.s,
+            );
+            let (lo, hi) = match ord {
+                Ordering::Less => (&a, &b),
+                Ordering::Greater => (&b, &a),
+                Ordering::Equal => continue,
+            };
+            let m = rational_between(lo, hi);
+            let mr = OneRoot::rational(m);
+            assert_eq!(lo.compare(&mr), Ordering::Less, "lo < m");
+            assert_eq!(mr.compare(hi), Ordering::Less, "m < hi");
+        }
+        });
+    }
+
+    #[test]
+    fn rational_between_tiny_gap() {
+        // Two extremely close one-root values: √(10^12) vs √(10^12+1). isqrt
+        // fallback must still separate them exactly.
+        let a = OneRoot::new(e(0), e(1), e(1_000_000_000_000));
+        let b = OneRoot::new(e(0), e(1), e(1_000_000_000_001));
+        assert_eq!(
+            compare_cross(&e(0), &a.q, &a.s, &b.q, &b.s),
+            Ordering::Less
+        );
+        let m = rational_between(&a, &b);
+        let mr = OneRoot::rational(m);
+        assert_eq!(a.compare(&mr), Ordering::Less);
+        assert_eq!(mr.compare(&b), Ordering::Less);
     }
 
     #[test]
