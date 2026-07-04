@@ -12,7 +12,7 @@
 
 use crate::exact::Exact;
 use crate::geom::EPoint;
-use crate::oneroot::OneRoot;
+use crate::oneroot::{compare_cross, OneRoot};
 use core::cmp::Ordering;
 
 /// A circle with rational center and rational squared radius.
@@ -66,6 +66,40 @@ impl ArcPoint {
     /// Is this point exactly on the given circle?
     pub fn on_circle(&self, c: &Circle) -> bool {
         self.side_of_circle(c) == Ordering::Equal
+    }
+
+    /// Exact comparison of x-coordinates, valid **across different extensions**
+    /// (points from different circle pairs): `a.x/a.w ⋛ b.x/b.w`.
+    pub fn compare_x(a: &ArcPoint, b: &ArcPoint) -> Ordering {
+        // a.x·b.w − b.x·a.w, each a one-root number (possibly different √):
+        //   (a.p·b.w − b.p·a.w) + (a.q·b.w)√s_a − (b.q·a.w)√s_b
+        compare_cross(
+            &(&(&a.x.p * &b.w) - &(&b.x.p * &a.w)),
+            &(&a.x.q * &b.w),
+            &a.x.s,
+            &(&b.x.q * &a.w),
+            &b.x.s,
+        )
+    }
+
+    /// Exact comparison of y-coordinates across extensions.
+    pub fn compare_y(a: &ArcPoint, b: &ArcPoint) -> Ordering {
+        compare_cross(
+            &(&(&a.y.p * &b.w) - &(&b.y.p * &a.w)),
+            &(&a.y.q * &b.w),
+            &a.y.s,
+            &(&b.y.q * &a.w),
+            &b.y.s,
+        )
+    }
+
+    /// Exact lexicographic (x then y) comparison across extensions — the event
+    /// ordering for the arc sweep.
+    pub fn compare_xy(a: &ArcPoint, b: &ArcPoint) -> Ordering {
+        match Self::compare_x(a, b) {
+            Ordering::Equal => Self::compare_y(a, b),
+            other => other,
+        }
     }
 
     /// Lossy affine `f64` view (debug/tests).
@@ -397,6 +431,22 @@ impl Arc {
     }
 }
 
+impl MonoArc {
+    /// Is point `p` above / on / below this x-monotone arc piece? `Greater` =
+    /// above, `Less` = below, `Equal` = on. Assumes `p.x` lies within the
+    /// piece's x-span. A single one-root sign (via `side_of_circle`), so it never
+    /// nests radicals — this is `side_of_arc`, the sweep status comparator.
+    pub fn side_of_point(&self, p: &ArcPoint) -> Ordering {
+        // Above the UPPER branch ⟺ outside the circle; above the LOWER branch ⟺
+        // inside the circle.
+        let d = p.side_of_circle(&self.circle);
+        match self.branch {
+            Branch::Upper => d,
+            Branch::Lower => d.reverse(),
+        }
+    }
+}
+
 /// Intersect two arcs: the circle–circle intersection points that lie within
 /// both arcs' angular spans. (Coincident circles are handled elsewhere.)
 pub fn arc_arc(a0: &Arc, a1: &Arc) -> Vec<ArcPoint> {
@@ -670,6 +720,45 @@ mod tests {
         // going CCW over the top → single monotone upper piece.
         assert_eq!(bp.len(), 1);
         assert_eq!(bp[0].branch, Branch::Upper);
+    }
+
+    #[test]
+    fn cross_extension_point_compare() {
+        // Intersection points from two different circle pairs live in different
+        // √-extensions; compare_xy must order them exactly.
+        // Pair 1: circles (0,0)r²=4 and (3,0)r²=4 → x = 3/2 (rational), y = ±√(...).
+        // Pair 2: circles (0,0)r²=1 and (1,0)r²=1 → x = 1/2, y = ±√3/2.
+        let p1 = match circle_circle(&circ(0, 0, 4), &circ(3, 0, 4)) {
+            CircleX::Two(a, _) => a,
+            _ => panic!(),
+        };
+        let p2 = match circle_circle(&circ(0, 0, 1), &circ(1, 0, 1)) {
+            CircleX::Two(a, _) => a,
+            _ => panic!(),
+        };
+        // p1.x = 1.5, p2.x = 0.5 → p1 > p2 in x.
+        assert_eq!(ArcPoint::compare_x(&p1, &p2), Ordering::Greater);
+        assert_eq!(ArcPoint::compare_x(&p2, &p1), Ordering::Less);
+        // A point compares equal to itself across the (same) extension.
+        assert_eq!(ArcPoint::compare_xy(&p1, &p1.clone()), Ordering::Equal);
+    }
+
+    #[test]
+    fn side_of_arc_signs() {
+        // Upper unit semicircle: a point above is outside, below is inside.
+        let upper = &Arc::from_center(pt(1, 0), pt(-1, 0), e(0), e(0), true).x_monotone_pieces()[0];
+        let above = ArcPoint::from_epoint(&EPoint::affine(e(0), e(2)));
+        let below = ArcPoint::from_epoint(&EPoint::affine(e(0), e(0)));
+        let on = ArcPoint::from_epoint(&EPoint::affine(e(0), e(1)));
+        assert_eq!(upper.side_of_point(&above), Ordering::Greater);
+        assert_eq!(upper.side_of_point(&below), Ordering::Less);
+        assert_eq!(upper.side_of_point(&on), Ordering::Equal);
+        // Lower semicircle: signs relative to the arc flip.
+        let lower = &Arc::from_center(pt(1, 0), pt(-1, 0), e(0), e(0), false).x_monotone_pieces()[0];
+        let below_lo = ArcPoint::from_epoint(&EPoint::affine(e(0), e(-2)));
+        let above_lo = ArcPoint::from_epoint(&EPoint::affine(e(0), e(0)));
+        assert_eq!(lower.side_of_point(&below_lo), Ordering::Less);
+        assert_eq!(lower.side_of_point(&above_lo), Ordering::Greater);
     }
 
     #[test]
