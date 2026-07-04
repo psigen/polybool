@@ -625,6 +625,77 @@ pub fn classify_split(a: &ArcRegion, b: &ArcRegion, op: Op) -> Vec<Atom> {
         .collect()
 }
 
+// ---------------------------------------------------------------------------
+// Stage 5: reconnection into oriented contours (S7).
+// ---------------------------------------------------------------------------
+
+/// The directed endpoints (start, end) of an atom in its traversal direction.
+fn atom_endpoints(a: &Atom) -> (ArcPoint, ArcPoint) {
+    match a {
+        Atom::Seg { p, q, .. } => (p.clone(), q.clone()),
+        Atom::Mono(m) => (m.start.clone(), m.end.clone()),
+    }
+}
+
+/// Chain selected, interior-on-left atoms into closed contours. Degree-2 case
+/// (each vertex has one incoming and one outgoing selected edge); high-degree
+/// pinches use the first unused continuation for now (angular ordering is a later
+/// refinement).
+pub fn reconnect(edges: &[Atom]) -> Vec<Vec<Atom>> {
+    // Deduplicate vertices exactly.
+    let mut verts: Vec<ArcPoint> = Vec::new();
+    let mut vid = |p: &ArcPoint| -> usize {
+        if let Some(i) = verts.iter().position(|v| ap_same(v, p)) {
+            i
+        } else {
+            verts.push(p.clone());
+            verts.len() - 1
+        }
+    };
+    let de: Vec<(usize, usize)> = edges
+        .iter()
+        .map(|e| {
+            let (s, t) = atom_endpoints(e);
+            (vid(&s), vid(&t))
+        })
+        .collect();
+
+    let mut out_edges: Vec<Vec<usize>> = vec![Vec::new(); verts.len()];
+    for (i, (s, _)) in de.iter().enumerate() {
+        out_edges[*s].push(i);
+    }
+
+    let mut used = vec![false; edges.len()];
+    let mut contours: Vec<Vec<Atom>> = Vec::new();
+    for start in 0..edges.len() {
+        if used[start] {
+            continue;
+        }
+        let mut contour = Vec::new();
+        let mut cur = start;
+        let first_v = de[start].0;
+        loop {
+            used[cur] = true;
+            contour.push(edges[cur].clone());
+            let v = de[cur].1;
+            if v == first_v {
+                break;
+            }
+            match out_edges[v].iter().find(|&&e| !used[e]) {
+                Some(&n) => cur = n,
+                None => break, // dangling (shouldn't happen for a valid result)
+            }
+        }
+        contours.push(contour);
+    }
+    contours
+}
+
+/// Compute a boolean and return the result as oriented contours of atoms.
+pub fn boolean_contours(a: &ArcRegion, b: &ArcRegion, op: Op) -> Vec<Vec<Atom>> {
+    reconnect(&classify_split(a, b, op))
+}
+
 /// Classify two operands with NO mutual edge intersections (trivial ops:
 /// `A ∪ ∅`, `A − ∅`, `A ∩ F` with F strictly enclosing A, …). Returns the
 /// selected atoms oriented interior-on-left. Full mutual-intersection splitting
@@ -845,6 +916,65 @@ mod tests {
         let small = disk(0, 0, 2);
         check_op(&big, &small, Op::Difference, -12, 12);
         check_op(&big, &small, Op::Intersection, -12, 12);
+    }
+
+    fn closed(cs: &[Vec<Atom>]) -> bool {
+        cs.iter().all(|c| {
+            !c.is_empty() && {
+                let (fs, _) = atom_endpoints(&c[0]);
+                let (_, le) = atom_endpoints(c.last().unwrap());
+                ap_same(&fs, &le)
+            }
+        })
+    }
+    fn flatten(cs: &[Vec<Atom>]) -> Vec<Atom> {
+        cs.iter().flatten().cloned().collect()
+    }
+    /// Membership of the reconnected contours must still match `op(inA, inB)`.
+    fn check_contour_membership(a: &ArcRegion, b: &ArcRegion, op: Op, cs: &[Vec<Atom>], lo: i64, hi: i64) {
+        let flat = flatten(cs);
+        for gx in lo..hi {
+            for gy in lo..hi {
+                let px = ex(gx * 2 + 1, 8);
+                let py = ex(gy * 2 + 1, 8);
+                let want = op_f(op, a.contains_point(&px, &py), b.contains_point(&px, &py));
+                assert_eq!(atoms_contains(&flat, &px, &py), want, "op {op:?} at ({gx},{gy})");
+            }
+        }
+    }
+
+    #[test]
+    fn reconnect_overlapping_disks() {
+        let a = disk(0, 0, 2);
+        let b = disk(2, 0, 2);
+        let u = boolean_contours(&a, &b, Op::Union);
+        assert!(closed(&u), "union closed");
+        assert_eq!(u.len(), 1, "union is one contour");
+        check_contour_membership(&a, &b, Op::Union, &u, -10, 18);
+
+        let i = boolean_contours(&a, &b, Op::Intersection);
+        assert!(closed(&i), "lens closed");
+        assert_eq!(i.len(), 1, "lens is one contour");
+        check_contour_membership(&a, &b, Op::Intersection, &i, -10, 18);
+    }
+
+    #[test]
+    fn reconnect_nested_and_disjoint() {
+        // Annulus (big − small) → outer + hole = 2 contours.
+        let big = disk(0, 0, 5);
+        let small = disk(0, 0, 2);
+        let ann = boolean_contours(&big, &small, Op::Difference);
+        assert!(closed(&ann));
+        assert_eq!(ann.len(), 2, "annulus is two contours");
+        check_contour_membership(&big, &small, Op::Difference, &ann, -12, 12);
+
+        // Disjoint disks union → 2 contours.
+        let d1 = disk(0, 0, 2);
+        let d2 = disk(6, 0, 2);
+        let u = boolean_contours(&d1, &d2, Op::Union);
+        assert!(closed(&u));
+        assert_eq!(u.len(), 2, "disjoint union is two contours");
+        check_contour_membership(&d1, &d2, Op::Union, &u, -6, 18);
     }
 
     #[test]
