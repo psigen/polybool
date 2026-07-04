@@ -68,6 +68,23 @@ impl ArcPoint {
         let w = self.w.to_f64();
         (self.x.to_f64() / w, self.y.to_f64() / w)
     }
+
+    fn w_or(&self) -> OneRoot {
+        OneRoot::rational(self.w.clone())
+    }
+
+    /// Orientation of `(p, q, r)` as the sign of the 3×3 homogeneous
+    /// determinant, exact. Valid when the three points share a compatible
+    /// one-root extension (e.g. at most one is a one-root point, the case that
+    /// arises in arc-containment and `side_of_arc`).
+    pub fn orient2d(p: &ArcPoint, q: &ArcPoint, r: &ArcPoint) -> Ordering {
+        let (pw, qw, rw) = (p.w_or(), q.w_or(), r.w_or());
+        // x_p·(y_q·w_r − w_q·y_r) − y_p·(x_q·w_r − w_q·x_r) + w_p·(x_q·y_r − y_q·x_r)
+        let t1 = p.x.mul(&q.y.mul(&rw).sub(&qw.mul(&r.y)));
+        let t2 = p.y.mul(&q.x.mul(&rw).sub(&qw.mul(&r.x)));
+        let t3 = pw.mul(&q.x.mul(&r.y).sub(&q.y.mul(&r.x)));
+        t1.sub(&t2).add(&t3).sign()
+    }
 }
 
 /// Result of intersecting two circles (or a line and a circle).
@@ -140,6 +157,81 @@ pub fn line_circle(a: &Exact, b: &Exact, k: &Exact, c: &Circle) -> CircleX {
             CircleX::Two(p_plus, p_minus)
         }
     }
+}
+
+/// A circular arc on a rational circle, from `start` to `end` (both exact points
+/// on the circle), traversed counter-clockwise if `ccw`, else clockwise.
+#[derive(Clone, Debug)]
+pub struct Arc {
+    pub circle: Circle,
+    pub start: EPoint,
+    pub end: EPoint,
+    pub ccw: bool,
+}
+
+impl Arc {
+    /// Build an arc from affine endpoints and a rational center (radius² derived
+    /// from `start`). Both endpoints must be affine (`w = 1`); `end` must lie on
+    /// the same circle.
+    pub fn from_center(start: EPoint, end: EPoint, cx: Exact, cy: Exact, ccw: bool) -> Self {
+        debug_assert_eq!(start.w, Exact::one());
+        debug_assert_eq!(end.w, Exact::one());
+        let dx = &start.x - &cx;
+        let dy = &start.y - &cy;
+        let r2 = &(&dx * &dx) + &(&dy * &dy);
+        let circle = Circle::new(cx, cy, r2);
+        debug_assert!(
+            ArcPoint::from_epoint(&end).on_circle(&circle),
+            "arc endpoints must be on the same circle"
+        );
+        Arc { circle, start, end, ccw }
+    }
+
+    fn center_point(&self) -> ArcPoint {
+        ArcPoint::from_epoint(&EPoint::affine(self.circle.cx.clone(), self.circle.cy.clone()))
+    }
+
+    /// Does point `p` (assumed to lie on this arc's circle) fall within the arc's
+    /// angular span? Uses orientation predicates about the center — no `atan2`.
+    /// Endpoints count as contained.
+    pub fn contains(&self, p: &ArcPoint) -> bool {
+        let c = self.center_point();
+        let s = ArcPoint::from_epoint(&self.start);
+        let e = ArcPoint::from_epoint(&self.end);
+        // A clockwise arc S→E is the counter-clockwise arc E→S.
+        let (s, e) = if self.ccw { (s, e) } else { (e, s) };
+        let ge = |o: Ordering| o != Ordering::Less; // CCW-ahead or collinear
+        let cse = ArcPoint::orient2d(&c, &s, &e); // is E within 180° CCW of S?
+        let csp = ArcPoint::orient2d(&c, &s, p);
+        let cpe = ArcPoint::orient2d(&c, p, &e);
+        if cse != Ordering::Less {
+            // Minor arc (≤ 180°): P must be CCW-ahead of S and behind E.
+            ge(csp) && ge(cpe)
+        } else {
+            // Major arc (> 180°): P is in unless it lies in the complementary gap.
+            ge(csp) || ge(cpe)
+        }
+    }
+}
+
+/// Intersect two arcs: the circle–circle intersection points that lie within
+/// both arcs' angular spans. (Coincident circles are handled elsewhere.)
+pub fn arc_arc(a0: &Arc, a1: &Arc) -> Vec<ArcPoint> {
+    let mut out = Vec::new();
+    let mut keep = |p: ArcPoint| {
+        if a0.contains(&p) && a1.contains(&p) {
+            out.push(p);
+        }
+    };
+    match circle_circle(&a0.circle, &a1.circle) {
+        CircleX::None | CircleX::Same => {}
+        CircleX::Tangent(p) => keep(p),
+        CircleX::Two(p, q) => {
+            keep(p);
+            keep(q);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -243,6 +335,55 @@ mod tests {
         // (1, 0) is.
         let on = ArcPoint::from_epoint(&EPoint::affine(e(1), e(0)));
         assert!(on.on_circle(&c));
+    }
+
+    fn pt(x: i64, y: i64) -> EPoint {
+        EPoint::affine(e(x), e(y))
+    }
+
+    #[test]
+    fn upper_semicircle_containment() {
+        // Unit circle at origin, upper semicircle: CCW from (1,0) to (-1,0).
+        let arc = Arc::from_center(pt(1, 0), pt(-1, 0), e(0), e(0), true);
+        // A point on the upper arc, (1/2, √3/2), is contained; the lower one isn't.
+        if let CircleX::Two(p, q) = circle_circle(&circ(0, 0, 1), &circ(1, 0, 1)) {
+            // One of p,q is upper (y>0), the other lower.
+            let (up, lo) = if p.to_f64().1 > 0.0 { (p, q) } else { (q, p) };
+            assert!(arc.contains(&up), "upper point on upper semicircle");
+            assert!(!arc.contains(&lo), "lower point not on upper semicircle");
+        } else {
+            panic!("expected two");
+        }
+        // The clockwise version is the lower semicircle: containment flips.
+        let lower = Arc::from_center(pt(1, 0), pt(-1, 0), e(0), e(0), false);
+        if let CircleX::Two(p, q) = circle_circle(&circ(0, 0, 1), &circ(1, 0, 1)) {
+            let (up, lo) = if p.to_f64().1 > 0.0 { (p, q) } else { (q, p) };
+            assert!(!lower.contains(&up));
+            assert!(lower.contains(&lo));
+        }
+    }
+
+    #[test]
+    fn arc_arc_intersection_filters_by_span() {
+        // Upper semicircles of unit circles at (0,0) and (1,0) cross once,
+        // at the upper circle–circle intersection (1/2, √3/2).
+        let a0 = Arc::from_center(pt(1, 0), pt(-1, 0), e(0), e(0), true);
+        let a1 = Arc::from_center(pt(2, 0), pt(0, 0), e(1), e(0), true);
+        let x = arc_arc(&a0, &a1);
+        assert_eq!(x.len(), 1, "one upper crossing");
+        let (px, py) = x[0].to_f64();
+        assert!((px - 0.5).abs() < 1e-12 && py > 0.0);
+        assert!(x[0].on_circle(&a0.circle) && x[0].on_circle(&a1.circle));
+        assert!(a0.contains(&x[0]) && a1.contains(&x[0]));
+
+        // Full circles (as two semicircle arcs) — upper × lower gives the other point.
+        let a1_lower = Arc::from_center(pt(2, 0), pt(0, 0), e(1), e(0), false);
+        let x2 = arc_arc(&a0, &a1_lower);
+        // Upper of a0 ∩ lower of a1: the point must be upper (on a0) AND on a1's
+        // lower arc — geometrically empty here (the two crossings are mirror).
+        // The upper crossing is on a0 (upper) but not a1_lower; the lower crossing
+        // is not on a0. So no shared point.
+        assert_eq!(x2.len(), 0);
     }
 
     #[test]
