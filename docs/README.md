@@ -31,6 +31,9 @@ Built incrementally against the milestone plan. Currently complete:
   oriented contours (with holes, multiple pieces, and collinear-overlap
   handling). Validated by a membership oracle and exact area identities. See
   [internals/boolean.md](internals/boolean.md).
+- **A1** — adversarial line corpus (`tests/adversarial_line.rs`): corner/pinch
+  touches, degree-6 vertices, anti-parallel shared edges, island-in-hole,
+  large-coordinate exactness, incremental-union round-trips.
 
 All of the above with **zero dependencies** and clippy-clean under `-D warnings`.
-50 tests passing.
+60 tests passing.
