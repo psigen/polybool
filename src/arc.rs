@@ -261,6 +261,142 @@ impl Arc {
     }
 }
 
+/// Which branch of the circle an x-monotone arc piece lies on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Branch {
+    /// Top of the circle (`y ≥ cy`).
+    Upper,
+    /// Bottom of the circle (`y ≤ cy`).
+    Lower,
+}
+
+/// An x-monotone arc piece (single-valued in x): a portion of one branch of a
+/// circle. Endpoints are one-root points (they may be the circle's leftmost /
+/// rightmost extrema, which are irrational).
+#[derive(Clone, Debug)]
+pub struct MonoArc {
+    pub circle: Circle,
+    pub start: ArcPoint,
+    pub end: ArcPoint,
+    pub branch: Branch,
+    /// Original traversal direction of the parent arc (for winding).
+    pub ccw: bool,
+}
+
+/// Exact equality of two arc points (compatible extensions).
+fn ap_eq(a: &ArcPoint, b: &ArcPoint) -> bool {
+    a.x.mul(&OneRoot::rational(b.w.clone()))
+        .compare(&b.x.mul(&OneRoot::rational(a.w.clone())))
+        == Ordering::Equal
+        && a.y.mul(&OneRoot::rational(b.w.clone()))
+            .compare(&b.y.mul(&OneRoot::rational(a.w.clone())))
+            == Ordering::Equal
+}
+
+/// Is `p` within the CCW span from `s` to `e` about center `c` (endpoints
+/// included)? All points may be one-root (in a compatible extension).
+fn in_ccw_span(c: &ArcPoint, s: &ArcPoint, e: &ArcPoint, p: &ArcPoint) -> bool {
+    let ge = |o: Ordering| o != Ordering::Less;
+    let cse = ArcPoint::orient2d(c, s, e);
+    let csp = ArcPoint::orient2d(c, s, p);
+    let cpe = ArcPoint::orient2d(c, p, e);
+    if cse != Ordering::Less {
+        ge(csp) && ge(cpe)
+    } else {
+        ge(csp) || ge(cpe)
+    }
+}
+
+impl Arc {
+    fn extrema(&self) -> (ArcPoint, ArcPoint) {
+        let (cx, cy, r2) = (&self.circle.cx, &self.circle.cy, &self.circle.r2);
+        let one = Exact::one();
+        // Leftmost (cx − √r2, cy) and rightmost (cx + √r2, cy).
+        let l = ArcPoint {
+            x: OneRoot::new(cx.clone(), -one.clone(), r2.clone()),
+            y: OneRoot::rational(cy.clone()),
+            w: one.clone(),
+        };
+        let r = ArcPoint {
+            x: OneRoot::new(cx.clone(), one.clone(), r2.clone()),
+            y: OneRoot::rational(cy.clone()),
+            w: one,
+        };
+        (l, r)
+    }
+
+    /// The branch (upper/lower) of the monotone piece with endpoints `a`, `b`.
+    fn branch_of(&self, a: &ArcPoint, b: &ArcPoint) -> Branch {
+        let cy = &self.circle.cy;
+        let side = |p: &ArcPoint| p.y.sub(&OneRoot::rational(cy * &p.w)).sign();
+        let sa = side(a);
+        let sb = side(b);
+        if sa == Ordering::Greater || sb == Ordering::Greater {
+            Branch::Upper
+        } else if sa == Ordering::Less || sb == Ordering::Less {
+            Branch::Lower
+        } else {
+            // Both endpoints are extrema (full semicircle): test the top point.
+            let (cx, r2) = (&self.circle.cx, &self.circle.r2);
+            let top = ArcPoint {
+                x: OneRoot::rational(cx.clone()),
+                y: OneRoot::new(cy.clone(), Exact::one(), r2.clone()),
+                w: Exact::one(),
+            };
+            let c = self.center_point();
+            let (s, e) = if self.ccw { (a.clone(), b.clone()) } else { (b.clone(), a.clone()) };
+            if in_ccw_span(&c, &s, &e, &top) {
+                Branch::Upper
+            } else {
+                Branch::Lower
+            }
+        }
+    }
+
+    /// Split this arc at its x-extrema into x-monotone pieces (0, 1, or 2 splits),
+    /// preserving traversal order. Each piece lies entirely on one branch.
+    pub fn x_monotone_pieces(&self) -> Vec<MonoArc> {
+        let c = self.center_point();
+        let s = ArcPoint::from_epoint(&self.start);
+        let e = ArcPoint::from_epoint(&self.end);
+        let (l, r) = self.extrema();
+
+        // Interior extrema (strictly inside the span).
+        let mut interior: Vec<ArcPoint> = Vec::new();
+        for ext in [&l, &r] {
+            if self.contains(ext) && !ap_eq(ext, &s) && !ap_eq(ext, &e) {
+                interior.push(ext.clone());
+            }
+        }
+
+        // Order interior extrema in CCW order from the CCW-start.
+        let (s2, e2) = if self.ccw { (&s, &e) } else { (&e, &s) };
+        if interior.len() == 2 && in_ccw_span(&c, s2, &interior[0], &interior[1]) {
+            // interior[1] lies before interior[0] going CCW from s2 → swap.
+            interior.swap(0, 1);
+        }
+        let _ = e2;
+
+        // CCW-ordered point sequence, then reverse for CW traversal.
+        let mut seq = vec![s2.clone()];
+        seq.extend(interior);
+        seq.push(e2.clone());
+        if !self.ccw {
+            seq.reverse();
+        }
+
+        seq.windows(2)
+            .map(|w| MonoArc {
+                circle: self.circle.clone(),
+                start: w[0].clone(),
+                end: w[1].clone(),
+                branch: self.branch_of(&w[0], &w[1]),
+                ccw: self.ccw,
+            })
+            .collect()
+    }
+}
+
 /// Intersect two arcs: the circle–circle intersection points that lie within
 /// both arcs' angular spans. (Coincident circles are handled elsewhere.)
 pub fn arc_arc(a0: &Arc, a1: &Arc) -> Vec<ArcPoint> {
@@ -490,6 +626,50 @@ mod tests {
         // A bigger disk, offset. Query y avoids cy=5 (the arc-junction line).
         assert_eq!(disk_winding(5, 5, 3, (5, 1), (6, 1)), 1); // (5,6) inside
         assert_eq!(disk_winding(5, 5, 3, (1, 1), (1, 1)), 0); // (1,1) far → outside
+    }
+
+    #[test]
+    fn x_monotone_subdivision() {
+        // Quarter arc (1,0)→(0,1) CCW on the unit circle: already monotone (upper).
+        let q = Arc::from_center(pt(1, 0), pt(0, 1), e(0), e(0), true);
+        let pieces = q.x_monotone_pieces();
+        assert_eq!(pieces.len(), 1);
+        assert_eq!(pieces[0].branch, Branch::Upper);
+
+        // Upper semicircle (1,0)→(-1,0) CCW: one monotone piece, upper.
+        let semi = Arc::from_center(pt(1, 0), pt(-1, 0), e(0), e(0), true);
+        let sp = semi.x_monotone_pieces();
+        assert_eq!(sp.len(), 1);
+        assert_eq!(sp[0].branch, Branch::Upper);
+
+        // 3/4 arc (1,0) CCW to (0,-1): passes the leftmost extremum → 2 pieces
+        // (upper over the top to (-1,0), then lower down to (0,-1)).
+        let tq = Arc::from_center(pt(1, 0), pt(0, -1), e(0), e(0), true);
+        let tp = tq.x_monotone_pieces();
+        assert_eq!(tp.len(), 2);
+        assert_eq!(tp[0].branch, Branch::Upper);
+        assert_eq!(tp[1].branch, Branch::Lower);
+        // First piece ends at the leftmost extremum (-1, 0).
+        let (ex, ey) = tp[0].end.to_f64();
+        assert!((ex + 1.0).abs() < 1e-12 && ey.abs() < 1e-12);
+
+        // Lower semicircle via CW traversal (1,0)→(-1,0): one piece, lower.
+        let low = Arc::from_center(pt(1, 0), pt(-1, 0), e(0), e(0), false);
+        let lp = low.x_monotone_pieces();
+        assert_eq!(lp.len(), 1);
+        assert_eq!(lp[0].branch, Branch::Lower);
+
+        // Nearly-full arc (1,0) CCW to (2,1) offset circle center (1,0):
+        // start at rightmost extremum, sweeps past top and leftmost → 2 pieces.
+        // (Uses a rational-radius circle: center (1,0), through (2,1) → r²=2.)
+        let big = Arc::from_center(pt(2, 1), pt(0, 1), e(1), e(0), true);
+        // (2,1) and (0,1): on circle center (1,0), r²=2. CCW small arc over the top.
+        let bp = big.x_monotone_pieces();
+        // Passes the top but not an x-extremum between (2,1) and (0,1)?
+        // Leftmost is (1-√2, 0), rightmost (1+√2, 0); neither between (2,1),(0,1)
+        // going CCW over the top → single monotone upper piece.
+        assert_eq!(bp.len(), 1);
+        assert_eq!(bp[0].branch, Branch::Upper);
     }
 
     #[test]
