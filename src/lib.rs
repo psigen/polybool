@@ -25,6 +25,7 @@ pub mod exact;
 pub mod geom;
 pub mod int;
 pub mod interval;
+pub mod oneroot;
 pub mod predicates;
 pub mod region;
 pub mod scalar;
