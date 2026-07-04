@@ -445,6 +445,60 @@ impl MonoArc {
             Branch::Lower => d.reverse(),
         }
     }
+
+    /// The `(lo, hi)` endpoints of this piece ordered by x.
+    pub fn x_range(&self) -> (&ArcPoint, &ArcPoint) {
+        if ArcPoint::compare_x(&self.start, &self.end) == Ordering::Greater {
+            (&self.end, &self.start)
+        } else {
+            (&self.start, &self.end)
+        }
+    }
+
+    /// Signed rightward-ray winding contribution of this monotone piece at the
+    /// rational point `(px, py)`. Unlike [`Arc::ray_winding`], this works with
+    /// **one-root endpoints** (the span test is a cross-extension `compare_x`, not
+    /// an angular `contains`) — the evaluator used throughout the arc boolean and
+    /// its exact output. Contract: the ray must miss all vertices.
+    pub fn ray_winding(&self, px: &Exact, py: &Exact) -> i32 {
+        // This piece lies on one branch; a ray at `py` can only meet it if `py`
+        // is on that branch's side of the center.
+        let on_branch = match self.branch {
+            Branch::Upper => py.cmp(&self.circle.cy) == Ordering::Greater,
+            Branch::Lower => py.cmp(&self.circle.cy) == Ordering::Less,
+        };
+        if !on_branch {
+            return 0;
+        }
+        let crossings = match line_circle(&Exact::zero(), &Exact::one(), &(-py.clone()), &self.circle)
+        {
+            CircleX::None | CircleX::Tangent(_) | CircleX::Same => return 0,
+            CircleX::Two(a, b) => [a, b],
+        };
+        let (lo, hi) = self.x_range();
+        let mut wn = 0i32;
+        for pc in &crossings {
+            // Within this piece's x-span?
+            if ArcPoint::compare_x(pc, lo) == Ordering::Less
+                || ArcPoint::compare_x(pc, hi) == Ordering::Greater
+            {
+                continue;
+            }
+            // Strictly to the right of the query.
+            if pc.x.sub(&OneRoot::rational(px * &pc.w)).sign() != Ordering::Greater {
+                continue;
+            }
+            // Traversal vertical sign: for a CCW arc the arc goes up where x > cx.
+            let ud = pc.x.sub(&OneRoot::rational(&self.circle.cx * &pc.w)).sign();
+            let up = if self.ccw { ud } else { ud.reverse() };
+            match up {
+                Ordering::Greater => wn += 1,
+                Ordering::Less => wn -= 1,
+                Ordering::Equal => {}
+            }
+        }
+        wn
+    }
 }
 
 /// Is arc point `c` (on the line through `p,q`) within the segment `p→q`?
