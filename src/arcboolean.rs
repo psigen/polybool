@@ -1,21 +1,23 @@
 //! Exact boolean operations on mixed line/arc regions (the `arcboolean` module).
 //!
 //! Built in stages (see the plan). So far: Stage 2 (atomic-piece representation,
-//! x-monotone decomposition, the uniform one-root winding evaluator, dedup) and
+//! x-monotone decomposition, the uniform one-root winding evaluator, dedup),
 //! Stage 3 (classification — rational side-points + winding + interior-on-left
-//! orientation — for operands without mutual edge intersections).
+//! orientation), and Stage 4 (mutual-intersection splitting + co-circular
+//! overlap → `classify_split`, the general classification front end). What
+//! remains is reconnection into an exact `XRegion` (Stage 5+).
 //!
 //! Discipline (keeps everything single-radical): atomic arcs are x-monotone
 //! pieces on **rational** circles; straight atoms retain their **rational**
 //! supporting line; membership is decided at rational points via monotone
 //! x-range winding (`compare_x`), never angular containment on one-root endpoints.
 
-use crate::arc::{line_circle, ArcPoint, Branch, Circle, CircleX, MonoArc};
+use crate::arc::{circle_circle, line_circle, ArcPoint, Branch, Circle, CircleX, MonoArc};
 use crate::arcregion::{ArcRegion, Edge};
 use crate::boolean::Op;
 use crate::exact::Exact;
 use crate::geom::EPoint;
-use crate::oneroot::{rational_between, OneRoot};
+use crate::oneroot::OneRoot;
 use core::cmp::Ordering;
 
 /// A rational supporting line `A·x + B·y + K = 0`, retained on straight atoms so
@@ -254,6 +256,15 @@ fn y_point(m: &Exact) -> ArcPoint {
     }
 }
 
+/// A rational x as an `ArcPoint` (for x-comparisons).
+fn x_point(m: &Exact) -> ArcPoint {
+    ArcPoint {
+        x: OneRoot::rational(m.clone()),
+        y: OneRoot::rational(Exact::zero()),
+        w: Exact::one(),
+    }
+}
+
 /// A dyadic strictly between the y-values of two points (`lo` below `hi`), found
 /// by f64 bisection with exact `compare_y` verification. Handles homogeneous
 /// (w ≠ 1) and one-root coordinates.
@@ -275,6 +286,28 @@ fn rational_between_pts_y(lo: &ArcPoint, hi: &ArcPoint) -> Exact {
         }
     }
     panic!("rational_between_pts_y did not converge");
+}
+
+/// A dyadic strictly between the x-values of two points (`lo` left of `hi`).
+/// Homogeneous-aware (compares affine x, not the one-root numerators).
+fn rational_between_pts_x(lo: &ArcPoint, hi: &ArcPoint) -> Exact {
+    let mut a = lo.to_f64().0;
+    let mut b = hi.to_f64().0;
+    for _ in 0..2000 {
+        let m = Exact::from_f64(0.5 * (a + b));
+        let mp = x_point(&m);
+        let lo_lt = ArcPoint::compare_x(lo, &mp) == Ordering::Less;
+        let m_lt_hi = ArcPoint::compare_x(&mp, hi) == Ordering::Less;
+        if lo_lt && m_lt_hi {
+            return m;
+        }
+        if !lo_lt {
+            a = m.to_f64();
+        } else {
+            b = m.to_f64();
+        }
+    }
+    panic!("rational_between_pts_x did not converge");
 }
 
 /// Smallest bad y strictly inside the open interval `(lo, hi)`, if any.
@@ -406,7 +439,7 @@ fn classify_atom(
 ) -> Option<Atom> {
     assert!(!is_vertical(e), "vertical segment classification not yet implemented");
     let (lo, hi) = atom_x_range(e);
-    let xr = rational_between(&lo.x, &hi.x);
+    let xr = rational_between_pts_x(&lo, &hi);
     let pe = atom_y_at(e, &xr)?;
     let xr_pt = xr_as_point(&xr);
 
@@ -451,6 +484,145 @@ fn classify_atom(
         return None;
     }
     Some(orient_atom(e, in_above))
+}
+
+// ---------------------------------------------------------------------------
+// Stage 4: mutual-intersection splitting + same-circle overlap (S3).
+// ---------------------------------------------------------------------------
+
+/// Is point `pc` on atom `a` (inclusive of endpoints)?
+fn atom_on(a: &Atom, pc: &ArcPoint) -> bool {
+    let within = |x: Ordering, y: Ordering| x == Ordering::Equal || y == Ordering::Equal || x != y;
+    match a {
+        Atom::Seg { p, q, .. } => {
+            within(ArcPoint::compare_x(pc, p), ArcPoint::compare_x(pc, q))
+                && within(ArcPoint::compare_y(pc, p), ArcPoint::compare_y(pc, q))
+        }
+        Atom::Mono(m) => {
+            let (lo, hi) = m.x_range();
+            if ArcPoint::compare_x(pc, lo) == Ordering::Less
+                || ArcPoint::compare_x(pc, hi) == Ordering::Greater
+            {
+                return false;
+            }
+            let ac = pc.y.sub(&OneRoot::rational(&m.circle.cy * &pc.w)).sign();
+            match m.branch {
+                Branch::Upper => ac != Ordering::Less,
+                Branch::Lower => ac != Ordering::Greater,
+            }
+        }
+    }
+}
+
+/// Intersection of two rational lines (`None` if parallel).
+fn line_line_cross(l1: &Line, l2: &Line) -> Option<ArcPoint> {
+    let w = &(&l1.a * &l2.b) - &(&l2.a * &l1.b);
+    if w.sign() == Ordering::Equal {
+        return None;
+    }
+    let x = &(&l2.k * &l1.b) - &(&l1.k * &l2.b);
+    let y = &(&l2.a * &l1.k) - &(&l1.a * &l2.k);
+    Some(mk_rational_point(x, y, w))
+}
+
+fn circle_x_pts(cx: CircleX) -> Vec<ArcPoint> {
+    match cx {
+        CircleX::Two(p, q) => vec![p, q],
+        CircleX::Tangent(p) => vec![p],
+        _ => Vec::new(),
+    }
+}
+
+/// Candidate cut points where atoms `a` and `b` meet (mutual intersections; for
+/// co-circular arcs, each other's endpoints so overlaps become identical pieces).
+fn atom_atom_cuts(a: &Atom, b: &Atom) -> Vec<ArcPoint> {
+    if let (Atom::Mono(m1), Atom::Mono(m2)) = (a, b) {
+        if circle_eq(&m1.circle, &m2.circle) {
+            // Co-circular: cut at each other's x-range endpoints.
+            let (l1, h1) = m1.x_range();
+            let (l2, h2) = m2.x_range();
+            return vec![l1.clone(), h1.clone(), l2.clone(), h2.clone()];
+        }
+    }
+    let pts = match (a, b) {
+        (Atom::Seg { line: l1, .. }, Atom::Seg { line: l2, .. }) => {
+            line_line_cross(l1, l2).into_iter().collect()
+        }
+        (Atom::Seg { line, .. }, Atom::Mono(m)) | (Atom::Mono(m), Atom::Seg { line, .. }) => {
+            circle_x_pts(line_circle(&line.a, &line.b, &line.k, &m.circle))
+        }
+        (Atom::Mono(m1), Atom::Mono(m2)) => circle_x_pts(circle_circle(&m1.circle, &m2.circle)),
+    };
+    pts.into_iter()
+        .filter(|pc| atom_on(a, pc) && atom_on(b, pc))
+        .collect()
+}
+
+/// A sub-piece of atom `a` between x-ordered endpoints `p1` (left) and `p2`.
+fn sub_atom(a: &Atom, p1: &ArcPoint, p2: &ArcPoint) -> Atom {
+    match a {
+        Atom::Seg { line, .. } => Atom::Seg { line: line.clone(), p: p1.clone(), q: p2.clone() },
+        Atom::Mono(m) => Atom::Mono(MonoArc {
+            circle: m.circle.clone(),
+            start: p1.clone(),
+            end: p2.clone(),
+            branch: m.branch,
+            ccw: m.ccw,
+        }),
+    }
+}
+
+/// Split atom `a` at the interior cut points (from `cuts`) into monotone pieces.
+fn split_atom(a: &Atom, cuts: &[ArcPoint]) -> Vec<Atom> {
+    let (lo, hi) = atom_x_range(a);
+    let mut interior: Vec<ArcPoint> = cuts
+        .iter()
+        .filter(|pc| atom_on(a, pc) && !ap_same(pc, &lo) && !ap_same(pc, &hi))
+        .cloned()
+        .collect();
+    interior.sort_by(ArcPoint::compare_x);
+    interior.dedup_by(|p, q| ap_same(p, q));
+    if interior.is_empty() {
+        return vec![a.clone()];
+    }
+    let mut xs = vec![lo];
+    xs.extend(interior);
+    xs.push(hi);
+    xs.windows(2).map(|w| sub_atom(a, &w[0], &w[1])).collect()
+}
+
+/// Full classification with mutual-intersection splitting: the general boolean
+/// front end (up to reconnection). Returns the selected atoms oriented
+/// interior-on-left. Assumes vertical straight edges are absent (Stage 5).
+pub fn classify_split(a: &ArcRegion, b: &ArcRegion, op: Op) -> Vec<Atom> {
+    let a_atoms = extract_atoms(a);
+    let b_atoms = extract_atoms(b);
+
+    let mut a_cuts: Vec<Vec<ArcPoint>> = vec![Vec::new(); a_atoms.len()];
+    let mut b_cuts: Vec<Vec<ArcPoint>> = vec![Vec::new(); b_atoms.len()];
+    for (i, ea) in a_atoms.iter().enumerate() {
+        for (j, eb) in b_atoms.iter().enumerate() {
+            let cuts = atom_atom_cuts(ea, eb);
+            for pc in cuts {
+                a_cuts[i].push(pc.clone());
+                b_cuts[j].push(pc);
+            }
+        }
+    }
+
+    let mut all: Vec<Atom> = Vec::new();
+    for (i, ea) in a_atoms.iter().enumerate() {
+        all.extend(split_atom(ea, &a_cuts[i]));
+    }
+    for (j, eb) in b_atoms.iter().enumerate() {
+        all.extend(split_atom(eb, &b_cuts[j]));
+    }
+    let all = dedup_atoms(all);
+    let bad = collect_bad_ys(&all);
+    // Winding is evaluated on the ORIGINAL (unsplit) operand atoms.
+    all.iter()
+        .filter_map(|e| classify_atom(e, &a_atoms, &b_atoms, &all, op, &bad))
+        .collect()
 }
 
 /// Classify two operands with NO mutual edge intersections (trivial ops:
@@ -625,6 +797,54 @@ mod tests {
         };
         let f = disk(2, 0, 10);
         check_selected(&classify_no_split(&stadium, &f, Op::Intersection), &stadium, -3, 8);
+    }
+
+    /// Membership oracle for the full (split) classification: selected-atom
+    /// membership must equal `op(inA, inB)` at every generic point.
+    fn check_op(a: &ArcRegion, b: &ArcRegion, op: Op, lo: i64, hi: i64) {
+        let sel = classify_split(a, b, op);
+        for gx in lo..hi {
+            for gy in lo..hi {
+                let px = ex(gx * 2 + 1, 8);
+                let py = ex(gy * 2 + 1, 8);
+                let want = op_f(op, a.contains_point(&px, &py), b.contains_point(&px, &py));
+                assert_eq!(
+                    atoms_contains(&sel, &px, &py),
+                    want,
+                    "op {op:?} at ({gx}, {gy})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_disks_all_ops() {
+        // Two disks meeting at (1, ±√3).
+        let a = disk(0, 0, 2);
+        let b = disk(2, 0, 2);
+        for op in [Op::Union, Op::Intersection, Op::Difference, Op::Xor] {
+            check_op(&a, &b, op, -10, 18);
+        }
+    }
+
+    #[test]
+    fn cocircular_identical_disks() {
+        // A and A: co-circular overlap must resolve. A ∪ A = A, A ∩ A = A,
+        // A − A = ∅, A ⊕ A = ∅.
+        let a = disk(0, 0, 2);
+        check_op(&a, &a, Op::Union, -6, 6);
+        check_op(&a, &a, Op::Intersection, -6, 6);
+        check_op(&a, &a, Op::Difference, -6, 6);
+        check_op(&a, &a, Op::Xor, -6, 6);
+    }
+
+    #[test]
+    fn nested_disks_difference_makes_hole() {
+        // Big disk minus a small interior disk (no touching) → annulus.
+        let big = disk(0, 0, 5);
+        let small = disk(0, 0, 2);
+        check_op(&big, &small, Op::Difference, -12, 12);
+        check_op(&big, &small, Op::Intersection, -12, 12);
     }
 
     #[test]
