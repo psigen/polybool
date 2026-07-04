@@ -15,6 +15,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod arc;
 pub mod boolean;
 
 pub use boolean::{boolean, Op};
