@@ -1,19 +1,21 @@
 //! Exact boolean operations on mixed line/arc regions (the `arcboolean` module).
 //!
-//! Built in stages (see the plan). This file currently holds Stage 2: the
-//! atomic-piece representation, x-monotone decomposition, the uniform winding
-//! evaluator (works on **one-root** endpoints), and coincident-atom dedup.
+//! Built in stages (see the plan). So far: Stage 2 (atomic-piece representation,
+//! x-monotone decomposition, the uniform one-root winding evaluator, dedup) and
+//! Stage 3 (classification — rational side-points + winding + interior-on-left
+//! orientation — for operands without mutual edge intersections).
 //!
 //! Discipline (keeps everything single-radical): atomic arcs are x-monotone
 //! pieces on **rational** circles; straight atoms retain their **rational**
 //! supporting line; membership is decided at rational points via monotone
 //! x-range winding (`compare_x`), never angular containment on one-root endpoints.
 
-use crate::arc::{ArcPoint, Circle, MonoArc};
+use crate::arc::{line_circle, ArcPoint, Branch, Circle, CircleX, MonoArc};
 use crate::arcregion::{ArcRegion, Edge};
+use crate::boolean::Op;
 use crate::exact::Exact;
 use crate::geom::EPoint;
-use crate::oneroot::OneRoot;
+use crate::oneroot::{rational_between, OneRoot};
 use core::cmp::Ordering;
 
 /// A rational supporting line `A·x + B·y + K = 0`, retained on straight atoms so
@@ -157,6 +159,316 @@ pub fn dedup_atoms(atoms: Vec<Atom>) -> Vec<Atom> {
     out
 }
 
+// ---------------------------------------------------------------------------
+// Stage 3: classification (S6).
+// ---------------------------------------------------------------------------
+
+fn op_f(op: Op, a: bool, b: bool) -> bool {
+    match op {
+        Op::Union => a || b,
+        Op::Intersection => a && b,
+        Op::Difference => a && !b,
+        Op::Xor => a ^ b,
+    }
+}
+
+/// A straight atom that is vertical (its supporting line has `B = 0`).
+fn is_vertical(a: &Atom) -> bool {
+    matches!(a, Atom::Seg { line, .. } if line.b.sign() == Ordering::Equal)
+}
+
+/// The atom's endpoints ordered by x.
+fn atom_x_range(a: &Atom) -> (ArcPoint, ArcPoint) {
+    match a {
+        Atom::Seg { p, q, .. } => {
+            if ArcPoint::compare_x(p, q) == Ordering::Greater {
+                (q.clone(), p.clone())
+            } else {
+                (p.clone(), q.clone())
+            }
+        }
+        Atom::Mono(m) => {
+            let (l, h) = m.x_range();
+            (l.clone(), h.clone())
+        }
+    }
+}
+
+/// A rational abscissa `xr` as an `ArcPoint` (for x-comparisons).
+fn xr_as_point(xr: &Exact) -> ArcPoint {
+    ArcPoint {
+        x: OneRoot::rational(xr.clone()),
+        y: OneRoot::rational(Exact::zero()),
+        w: Exact::one(),
+    }
+}
+
+fn mk_rational_point(x: Exact, y: Exact, w: Exact) -> ArcPoint {
+    if w.sign() == Ordering::Less {
+        ArcPoint { x: OneRoot::rational(-x), y: OneRoot::rational(-y), w: -w }
+    } else {
+        ArcPoint { x: OneRoot::rational(x), y: OneRoot::rational(y), w }
+    }
+}
+
+/// Does the atom's x-span contain `xr`?
+fn atom_covers_x(a: &Atom, xr_pt: &ArcPoint) -> bool {
+    let (lo, hi) = atom_x_range(a);
+    ArcPoint::compare_x(xr_pt, &lo) != Ordering::Less
+        && ArcPoint::compare_x(xr_pt, &hi) != Ordering::Greater
+}
+
+/// The point on the atom at abscissa `xr` (its y there). `None` for a vertical
+/// segment.
+fn atom_y_at(a: &Atom, xr: &Exact) -> Option<ArcPoint> {
+    match a {
+        Atom::Seg { line, .. } => {
+            if line.b.sign() == Ordering::Equal {
+                return None; // vertical
+            }
+            // y = −(A·xr + K)/B ; homogeneous (xr·B, −(A·xr+K), B).
+            let x_num = xr * &line.b;
+            let y_num = -(&(&line.a * xr) + &line.k);
+            Some(mk_rational_point(x_num, y_num, line.b.clone()))
+        }
+        Atom::Mono(m) => match line_circle(&Exact::one(), &Exact::zero(), &(-xr.clone()), &m.circle) {
+            CircleX::Two(p, q) => [p, q].into_iter().find(|pc| {
+                let above_center = pc.y.sub(&OneRoot::rational(&m.circle.cy * &pc.w)).sign();
+                match m.branch {
+                    Branch::Upper => above_center == Ordering::Greater,
+                    Branch::Lower => above_center == Ordering::Less,
+                }
+            }),
+            CircleX::Tangent(pc) => Some(pc), // xr at an extremum
+            _ => None,
+        },
+    }
+}
+
+/// A rational y as an `ArcPoint` (for y-comparisons).
+fn y_point(m: &Exact) -> ArcPoint {
+    ArcPoint {
+        x: OneRoot::rational(Exact::zero()),
+        y: OneRoot::rational(m.clone()),
+        w: Exact::one(),
+    }
+}
+
+/// A dyadic strictly between the y-values of two points (`lo` below `hi`), found
+/// by f64 bisection with exact `compare_y` verification. Handles homogeneous
+/// (w ≠ 1) and one-root coordinates.
+fn rational_between_pts_y(lo: &ArcPoint, hi: &ArcPoint) -> Exact {
+    let mut a = lo.to_f64().1;
+    let mut b = hi.to_f64().1;
+    for _ in 0..2000 {
+        let m = Exact::from_f64(0.5 * (a + b));
+        let mp = y_point(&m);
+        let lo_lt = ArcPoint::compare_y(lo, &mp) == Ordering::Less;
+        let m_lt_hi = ArcPoint::compare_y(&mp, hi) == Ordering::Less;
+        if lo_lt && m_lt_hi {
+            return m;
+        }
+        if !lo_lt {
+            a = m.to_f64();
+        } else {
+            b = m.to_f64();
+        }
+    }
+    panic!("rational_between_pts_y did not converge");
+}
+
+/// Smallest bad y strictly inside the open interval `(lo, hi)`, if any.
+fn first_bad_in(lo: &ArcPoint, hi: &ArcPoint, bad: &[Exact]) -> Option<Exact> {
+    let mut best: Option<Exact> = None;
+    for bv in bad {
+        let bp = y_point(bv);
+        if ArcPoint::compare_y(lo, &bp) == Ordering::Less
+            && ArcPoint::compare_y(&bp, hi) == Ordering::Less
+            && best.as_ref().is_none_or(|s| bv < s)
+        {
+            best = Some(bv.clone());
+        }
+    }
+    best
+}
+
+/// A rational side-point y in the face just above/below `pe` (bounded by
+/// `neighbor` if present), avoiding the bad y-values (circle-center levels and
+/// rational vertex y's) where the winding evaluator sits on a ray-through-vertex.
+fn side_y(pe: &ArcPoint, neighbor: Option<&ArcPoint>, above: bool, bad: &[Exact]) -> Exact {
+    match neighbor {
+        Some(n) => {
+            let (lo, hi) = if above { (pe, n) } else { (n, pe) };
+            match first_bad_in(lo, hi, bad) {
+                Some(b) => rational_between_pts_y(lo, &y_point(&b)),
+                None => rational_between_pts_y(lo, hi),
+            }
+        }
+        None => {
+            let step = if above { 2.0 } else { -2.0 };
+            let mut c = Exact::from_f64(pe.to_f64().1 + step);
+            loop {
+                let cp = y_point(&c);
+                let beyond = if above {
+                    ArcPoint::compare_y(pe, &cp) == Ordering::Less
+                } else {
+                    ArcPoint::compare_y(&cp, pe) == Ordering::Less
+                };
+                if beyond && !bad.iter().any(|x| x == &c) {
+                    return c;
+                }
+                c = if above { &c + &Exact::one() } else { &c - &Exact::one() };
+            }
+        }
+    }
+}
+
+/// Rational y-values a side-point must avoid: every circle-center y and every
+/// rational-affine endpoint y.
+fn collect_bad_ys(atoms: &[Atom]) -> Vec<Exact> {
+    let mut ys: Vec<Exact> = Vec::new();
+    let mut push = |y: Exact| {
+        if !ys.iter().any(|e| e == &y) {
+            ys.push(y);
+        }
+    };
+    let rational_y = |pt: &ArcPoint| -> Option<Exact> {
+        if pt.w == Exact::one() && pt.y.q.sign() == Ordering::Equal {
+            Some(pt.y.p.clone())
+        } else {
+            None
+        }
+    };
+    for a in atoms {
+        match a {
+            Atom::Mono(m) => {
+                push(m.circle.cy.clone());
+                if let Some(y) = rational_y(&m.start) {
+                    push(y);
+                }
+                if let Some(y) = rational_y(&m.end) {
+                    push(y);
+                }
+            }
+            Atom::Seg { p, q, .. } => {
+                if let Some(y) = rational_y(p) {
+                    push(y);
+                }
+                if let Some(y) = rational_y(q) {
+                    push(y);
+                }
+            }
+        }
+    }
+    ys
+}
+
+/// Re-orient atom `e` so the result interior is on its left. `interior_above`
+/// means the region lies on the +y side of the piece; a piece traversed with
+/// increasing x has its +y side on the left.
+fn orient_atom(e: &Atom, interior_above: bool) -> Atom {
+    match e {
+        Atom::Seg { line, p, q } => {
+            let (lo, hi) = if ArcPoint::compare_x(p, q) == Ordering::Greater {
+                (q.clone(), p.clone())
+            } else {
+                (p.clone(), q.clone())
+            };
+            let (p, q) = if interior_above { (lo, hi) } else { (hi, lo) };
+            Atom::Seg { line: line.clone(), p, q }
+        }
+        Atom::Mono(m) => {
+            let (lo, hi) = m.x_range();
+            let (lo, hi) = (lo.clone(), hi.clone());
+            let inc_x = interior_above;
+            // Upper piece increasing-x is clockwise; Lower increasing-x is CCW.
+            let ccw = match m.branch {
+                Branch::Upper => !inc_x,
+                Branch::Lower => inc_x,
+            };
+            let (start, end) = if inc_x { (lo, hi) } else { (hi, lo) };
+            Atom::Mono(MonoArc { circle: m.circle.clone(), start, end, branch: m.branch, ccw })
+        }
+    }
+}
+
+/// Classify one arrangement atom against the two operands; return it oriented
+/// interior-on-left if it is on the result boundary. (Vertical segments are
+/// handled from a later stage; for now they are unsupported here.)
+#[allow(clippy::too_many_arguments)]
+fn classify_atom(
+    e: &Atom,
+    a_atoms: &[Atom],
+    b_atoms: &[Atom],
+    all: &[Atom],
+    op: Op,
+    bad: &[Exact],
+) -> Option<Atom> {
+    assert!(!is_vertical(e), "vertical segment classification not yet implemented");
+    let (lo, hi) = atom_x_range(e);
+    let xr = rational_between(&lo.x, &hi.x);
+    let pe = atom_y_at(e, &xr)?;
+    let xr_pt = xr_as_point(&xr);
+
+    // Immediate vertical neighbors of E at xr.
+    let mut above: Option<ArcPoint> = None;
+    let mut below: Option<ArcPoint> = None;
+    for f in all {
+        if is_vertical(f) || !atom_covers_x(f, &xr_pt) {
+            continue;
+        }
+        if let Some(pf) = atom_y_at(f, &xr) {
+            match ArcPoint::compare_y(&pf, &pe) {
+                Ordering::Greater => {
+                    if above.as_ref().is_none_or(|a| ArcPoint::compare_y(&pf, a) == Ordering::Less) {
+                        above = Some(pf);
+                    }
+                }
+                Ordering::Less => {
+                    if below.as_ref().is_none_or(|b| ArcPoint::compare_y(&pf, b) == Ordering::Greater) {
+                        below = Some(pf);
+                    }
+                }
+                Ordering::Equal => {} // E itself, or a coincident atom
+            }
+        }
+    }
+
+    let y_above = side_y(&pe, above.as_ref(), true, bad);
+    let y_below = side_y(&pe, below.as_ref(), false, bad);
+
+    let in_above = op_f(
+        op,
+        atoms_winding(a_atoms, &xr, &y_above) != 0,
+        atoms_winding(b_atoms, &xr, &y_above) != 0,
+    );
+    let in_below = op_f(
+        op,
+        atoms_winding(a_atoms, &xr, &y_below) != 0,
+        atoms_winding(b_atoms, &xr, &y_below) != 0,
+    );
+    if in_above == in_below {
+        return None;
+    }
+    Some(orient_atom(e, in_above))
+}
+
+/// Classify two operands with NO mutual edge intersections (trivial ops:
+/// `A ∪ ∅`, `A − ∅`, `A ∩ F` with F strictly enclosing A, …). Returns the
+/// selected atoms oriented interior-on-left. Full mutual-intersection splitting
+/// arrives in Stage 4.
+pub fn classify_no_split(a: &ArcRegion, b: &ArcRegion, op: Op) -> Vec<Atom> {
+    let a_atoms = extract_atoms(a);
+    let b_atoms = extract_atoms(b);
+    let mut all = a_atoms.clone();
+    all.extend(b_atoms.clone());
+    let all = dedup_atoms(all);
+    let bad = collect_bad_ys(&all);
+    all.iter()
+        .filter_map(|e| classify_atom(e, &a_atoms, &b_atoms, &all, op, &bad))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +552,81 @@ mod tests {
         check_matches(&r, -3, 8);
     }
 
+    /// Assert the selected atoms' membership matches an expected region.
+    fn check_selected(sel: &[Atom], expected: &ArcRegion, lo: i64, hi: i64) {
+        for gx in lo..hi {
+            for gy in lo..hi {
+                let px = ex(gx * 2 + 1, 8);
+                let py = ex(gy * 2 + 1, 8);
+                assert_eq!(
+                    atoms_contains(sel, &px, &py),
+                    expected.contains_point(&px, &py),
+                    "selected membership at ({gx}, {gy})"
+                );
+            }
+        }
+    }
+
+    fn disk(cx: i64, cy: i64, r: i64) -> ArcRegion {
+        let mut a = ArcRegion::new();
+        a.push_circle(&ex(cx, 1), &ex(cy, 1), &ex(r, 1), true);
+        a
+    }
+
+    #[test]
+    fn trivial_union_and_difference_with_empty() {
+        let a = disk(0, 0, 2);
+        let empty = ArcRegion::new();
+        check_selected(&classify_no_split(&a, &empty, Op::Union), &a, -6, 6);
+        check_selected(&classify_no_split(&a, &empty, Op::Difference), &a, -6, 6);
+    }
+
+    #[test]
+    fn trivial_intersection_with_enclosing_disk() {
+        // A ∩ F where F strictly contains A → A.
+        let a = disk(0, 0, 2);
+        let f = disk(0, 0, 9);
+        check_selected(&classify_no_split(&a, &f, Op::Intersection), &a, -6, 6);
+        // F ∩ A (order swapped) → also A.
+        check_selected(&classify_no_split(&f, &a, Op::Intersection), &a, -6, 6);
+        // A ∪ F (F ⊃ A) → F.
+        check_selected(&classify_no_split(&a, &f, Op::Union), &f, -12, 12);
+    }
+
+    #[test]
+    fn trivial_intersection_stadium_in_disk() {
+        // A stadium ∩ a big enclosing disk → the stadium (exercises line atoms).
+        let e = ex;
+        let right_cap = Arc::from_center(
+            EPoint::affine(e(4, 1), e(-1, 1)),
+            EPoint::affine(e(4, 1), e(1, 1)),
+            e(4, 1),
+            e(0, 1),
+            true,
+        );
+        let left_cap = Arc::from_center(
+            EPoint::affine(e(0, 1), e(1, 1)),
+            EPoint::affine(e(0, 1), e(-1, 1)),
+            e(0, 1),
+            e(0, 1),
+            true,
+        );
+        let line = |p: (i64, i64), q: (i64, i64)| Edge::Line {
+            p: EPoint::affine(e(p.0, 1), e(p.1, 1)),
+            q: EPoint::affine(e(q.0, 1), e(q.1, 1)),
+        };
+        let stadium = ArcRegion {
+            contours: vec![vec![
+                line((0, -1), (4, -1)),
+                Edge::Arc(right_cap),
+                line((4, 1), (0, 1)),
+                Edge::Arc(left_cap),
+            ]],
+        };
+        let f = disk(2, 0, 10);
+        check_selected(&classify_no_split(&stadium, &f, Op::Intersection), &stadium, -3, 8);
+    }
+
     #[test]
     fn dedup_collapses_doubly_listed_boundary() {
         // A disk listed twice → dedup halves the atom count.
@@ -262,3 +649,4 @@ mod tests {
         }
     }
 }
+
