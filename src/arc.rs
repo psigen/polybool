@@ -214,6 +214,48 @@ impl Arc {
     }
 }
 
+impl Arc {
+    /// Signed count of crossings of the rightward horizontal ray from `(px, py)`
+    /// with this directed arc — the arc's contribution to the winding number
+    /// (matching the line-segment convention: an upward crossing is `+1`). Exact.
+    ///
+    /// Contract: the ray must not pass through a vertex, i.e. `py` differs from
+    /// every arc endpoint's y (the standard point-in-region oracle contract; a
+    /// generic sample point satisfies it — otherwise a vertex shared by two arcs
+    /// would be double-counted). Robust ray-through-vertex handling for arcs is
+    /// deferred to the arc adversarial pass (A2).
+    pub fn ray_winding(&self, px: &Exact, py: &Exact) -> i32 {
+        // Ray line y = py  ⇒  0·x + 1·y − py = 0.
+        let crossings = match line_circle(&Exact::zero(), &Exact::one(), &(-py.clone()), &self.circle)
+        {
+            CircleX::None | CircleX::Tangent(_) => return 0, // tangent grazes, no crossing
+            CircleX::Two(p, q) => [p, q],
+            CircleX::Same => return 0,
+        };
+        let mut wn = 0i32;
+        for pc in &crossings {
+            if !self.contains(pc) {
+                continue;
+            }
+            // Strictly to the right: pc.x/pc.w > px ⇔ pc.x − px·pc.w > 0 (pc.w > 0).
+            let right = pc.x.sub(&OneRoot::rational(px * &pc.w)).sign();
+            if right != Ordering::Greater {
+                continue;
+            }
+            // Traversal direction's vertical sign at pc: for a CCW arc the arc
+            // goes up where pc.x > cx; reversed for CW.
+            let ud = pc.x.sub(&OneRoot::rational(&self.circle.cx * &pc.w)).sign();
+            let up = if self.ccw { ud } else { ud.reverse() };
+            match up {
+                Ordering::Greater => wn += 1,
+                Ordering::Less => wn -= 1,
+                Ordering::Equal => {} // top/bottom tangent point — grazing
+            }
+        }
+        wn
+    }
+}
+
 /// Intersect two arcs: the circle–circle intersection points that lie within
 /// both arcs' angular spans. (Coincident circles are handled elsewhere.)
 pub fn arc_arc(a0: &Arc, a1: &Arc) -> Vec<ArcPoint> {
@@ -386,6 +428,48 @@ mod tests {
         assert_eq!(x2.len(), 0);
     }
 
+    /// Winding number of a unit disk (built from two CCW semicircle arcs) at an
+    /// exact query point.
+    fn disk_winding(cx: i64, cy: i64, r: i64, px: (i64, i64), py: (i64, i64)) -> i32 {
+        // Disk boundary CCW: upper arc (r,0)->(-r,0), lower arc (-r,0)->(r,0),
+        // both CCW about the center, offset to (cx,cy).
+        let right = pt(cx + r, cy);
+        let left = pt(cx - r, cy);
+        let upper = Arc::from_center(right.clone(), left.clone(), e(cx), e(cy), true);
+        let lower = Arc::from_center(left, right, e(cx), e(cy), true);
+        // Query coordinates as exact fractions px.0/px.1, py.0/py.1 → scale to a
+        // common form the ray uses (Exact supports only dyadic; use halves).
+        let qx = frac(px);
+        let qy = frac(py);
+        upper.ray_winding(&qx, &qy) + lower.ray_winding(&qx, &qy)
+    }
+
+    fn frac((n, d): (i64, i64)) -> Exact {
+        // n/d with d a power of two (dyadic) — the tests use halves/quarters.
+        assert!(d == 1 || d == 2 || d == 4);
+        // n/d = n · 2^-log2(d)
+        let e = match d {
+            1 => 0,
+            2 => -1,
+            4 => -2,
+            _ => unreachable!(),
+        };
+        Exact::new(crate::int::BigInt::from_i64(n), e)
+    }
+
+    #[test]
+    fn disk_point_in_region() {
+        // Inside the unit disk at origin.
+        assert_eq!(disk_winding(0, 0, 1, (0, 1), (3, 4)), 1); // (0, 0.75) inside
+        assert_eq!(disk_winding(0, 0, 1, (1, 4), (1, 4)), 1); // (0.25, 0.25) inside
+        // Outside.
+        assert_eq!(disk_winding(0, 0, 1, (2, 1), (3, 4)), 0); // (2, 0.75) outside
+        assert_eq!(disk_winding(0, 0, 1, (3, 4), (3, 4)), 0); // (0.75,0.75): dist²=1.125>1
+        // A bigger disk, offset. Query y avoids cy=5 (the arc-junction line).
+        assert_eq!(disk_winding(5, 5, 3, (5, 1), (6, 1)), 1); // (5,6) inside
+        assert_eq!(disk_winding(5, 5, 3, (1, 1), (1, 1)), 0); // (1,1) far → outside
+    }
+
     #[test]
     fn irrational_intersection_is_exactly_on_circle() {
         // Two circles whose intersection coordinates are genuinely irrational;
@@ -402,3 +486,4 @@ mod tests {
         }
     }
 }
+
