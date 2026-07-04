@@ -35,14 +35,17 @@ Built incrementally against the milestone plan. Currently complete:
   touches, degree-6 vertices, anti-parallel shared edges, island-in-hole,
   large-coordinate exactness, incremental-union round-trips.
 
-- **M8** — the arc-arithmetic foundation: one-root numbers `p+q√s` with exact
-  square-root-free sign and cross-extension comparison; the `Circle` type
-  (rational center + squared radius) and exact circle∩circle / line∩circle
-  intersection yielding one-root points, verified *exactly on* both circles.
+- **M8–M11 (arc geometry)** — the complete exact arc toolkit: one-root numbers
+  (sqrt-free sign + cross-extension compare), circle/line/arc intersection
+  yielding one-root points verified *exactly on-circle*, angular containment
+  (no `atan2`), `side_of_circle` / `side_of_arc` predicates, x-monotone
+  subdivision (at irrational extrema), and mixed line/arc `ArcRegion` with exact
+  point-in-region. See [internals/arc-geometry.md](internals/arc-geometry.md).
   This is the concrete answer to "intersect two arcs without a square root."
 
 All of the above with **zero dependencies** and clippy-clean under `-D warnings`.
-71 tests passing.
+82 tests passing.
 
-**In progress:** arc canonicalization (bulge/center → circle), x-monotone
-subdivision, arc predicates, and threading arcs through the boolean pipeline.
+**In progress:** the arc *boolean* assembly — threading the arc primitives
+through split → classify → reconnect (preserving arcs). All primitives are done;
+the sweep-based labeling is the remaining integration.
