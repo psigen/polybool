@@ -50,17 +50,22 @@ impl ArcPoint {
         }
     }
 
-    /// Is this point exactly on the given circle? `(x/w − cx)² + (y/w − cy)² = r²`,
-    /// evaluated after clearing `w` (so it stays a single one-root sign).
-    pub fn on_circle(&self, c: &Circle) -> bool {
-        // (x − cx·w)² + (y − cy·w)² − r²·w² == 0
-        let w = OneRoot::rational(self.w.clone());
+    /// Sign of `(x/w − cx)² + (y/w − cy)² − r²`: `Greater` = outside the circle,
+    /// `Less` = inside, `Equal` = on it. A single one-root sign (P may be a
+    /// one-root point; the circle is rational), so it never nests radicals — the
+    /// building block of `side_of_arc` and the sweep status ordering.
+    pub fn side_of_circle(&self, c: &Circle) -> Ordering {
+        // sign((x − cx·w)² + (y − cy·w)² − r²·w²)
         let dx = self.x.sub(&OneRoot::rational(&c.cx * &self.w));
         let dy = self.y.sub(&OneRoot::rational(&c.cy * &self.w));
         let lhs = dx.mul(&dx).add(&dy.mul(&dy));
         let r2w2 = OneRoot::rational(&(&c.r2 * &self.w) * &self.w);
-        let _ = w;
-        lhs.sub(&r2w2).sign() == Ordering::Equal
+        lhs.sub(&r2w2).sign()
+    }
+
+    /// Is this point exactly on the given circle?
+    pub fn on_circle(&self, c: &Circle) -> bool {
+        self.side_of_circle(c) == Ordering::Equal
     }
 
     /// Lossy affine `f64` view (debug/tests).
@@ -377,6 +382,23 @@ mod tests {
         // (1, 0) is.
         let on = ArcPoint::from_epoint(&EPoint::affine(e(1), e(0)));
         assert!(on.on_circle(&c));
+    }
+
+    #[test]
+    fn side_of_circle_signs() {
+        let c = circ(0, 0, 4); // radius 2
+        let inside = ArcPoint::from_epoint(&EPoint::affine(e(1), e(0)));
+        let on = ArcPoint::from_epoint(&EPoint::affine(e(2), e(0)));
+        let outside = ArcPoint::from_epoint(&EPoint::affine(e(3), e(0)));
+        assert_eq!(inside.side_of_circle(&c), Ordering::Less);
+        assert_eq!(on.side_of_circle(&c), Ordering::Equal);
+        assert_eq!(outside.side_of_circle(&c), Ordering::Greater);
+        // A one-root point: intersection of two circles lies exactly on both
+        // (side == Equal) and is strictly inside a larger enclosing circle.
+        if let CircleX::Two(p, _) = circle_circle(&circ(0, 0, 4), &circ(3, 0, 4)) {
+            assert_eq!(p.side_of_circle(&circ(0, 0, 4)), Ordering::Equal);
+            assert_eq!(p.side_of_circle(&circ(0, 0, 100)), Ordering::Less); // inside big circle
+        }
     }
 
     fn pt(x: i64, y: i64) -> EPoint {
