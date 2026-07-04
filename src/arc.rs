@@ -447,6 +447,33 @@ impl MonoArc {
     }
 }
 
+/// Is arc point `c` (on the line through `p,q`) within the segment `p→q`?
+fn on_segment_ap(c: &ArcPoint, p: &EPoint, q: &EPoint) -> bool {
+    let pa = ArcPoint::from_epoint(p);
+    let qa = ArcPoint::from_epoint(q);
+    let within = |a: Ordering, b: Ordering| a == Ordering::Equal || b == Ordering::Equal || a != b;
+    within(ArcPoint::compare_x(c, &pa), ArcPoint::compare_x(c, &qa))
+        && within(ArcPoint::compare_y(c, &pa), ArcPoint::compare_y(c, &qa))
+}
+
+/// Intersect a line segment `p→q` with an arc: the points on both the segment
+/// and the arc's span. `p, q` are affine (`w = 1`).
+pub fn line_arc(p: &EPoint, q: &EPoint, arc: &Arc) -> Vec<ArcPoint> {
+    // Line through p,q: A·x + B·y + K = 0 with A = p.y−q.y, B = q.x−p.x.
+    let a = &p.y - &q.y;
+    let b = &q.x - &p.x;
+    let k = -(&(&a * &p.x) + &(&b * &p.y));
+    let cands = match line_circle(&a, &b, &k, &arc.circle) {
+        CircleX::None | CircleX::Same => Vec::new(),
+        CircleX::Tangent(pt) => vec![pt],
+        CircleX::Two(p1, p2) => vec![p1, p2],
+    };
+    cands
+        .into_iter()
+        .filter(|c| arc.contains(c) && on_segment_ap(c, p, q))
+        .collect()
+}
+
 /// Intersect two arcs: the circle–circle intersection points that lie within
 /// both arcs' angular spans. (Coincident circles are handled elsewhere.)
 pub fn arc_arc(a0: &Arc, a1: &Arc) -> Vec<ArcPoint> {
@@ -759,6 +786,33 @@ mod tests {
         let above_lo = ArcPoint::from_epoint(&EPoint::affine(e(0), e(0)));
         assert_eq!(lower.side_of_point(&below_lo), Ordering::Less);
         assert_eq!(lower.side_of_point(&above_lo), Ordering::Greater);
+    }
+
+    #[test]
+    fn line_arc_intersection() {
+        // Horizontal segment y=1/2 across the upper unit semicircle crosses at
+        // (±√(3)/2, 1/2).
+        let arc = Arc::from_center(pt(1, 0), pt(-1, 0), e(0), e(0), true);
+        let p = EPoint::affine(e(-2), Exact::from_f64(0.5));
+        let q = EPoint::affine(e(2), Exact::from_f64(0.5));
+        let xs = line_arc(&p, &q, &arc);
+        assert_eq!(xs.len(), 2);
+        for x in &xs {
+            assert!(x.on_circle(&arc.circle));
+            assert!(arc.contains(x));
+            assert!((x.to_f64().1 - 0.5).abs() < 1e-12);
+        }
+        // A segment entirely below the upper semicircle (y = −1/2) misses it.
+        let p2 = EPoint::affine(e(-2), Exact::from_f64(-0.5));
+        let q2 = EPoint::affine(e(2), Exact::from_f64(-0.5));
+        assert_eq!(line_arc(&p2, &q2, &arc).len(), 0);
+        // A short segment that only reaches partway: (0,0)→(0,2) crosses the
+        // upper arc once, at the top (0,1).
+        let v0 = EPoint::affine(e(0), e(0));
+        let v1 = EPoint::affine(e(0), e(2));
+        let vx = line_arc(&v0, &v1, &arc);
+        assert_eq!(vx.len(), 1);
+        assert_eq!(vx[0].to_f64(), (0.0, 1.0));
     }
 
     #[test]
