@@ -265,49 +265,52 @@ fn x_point(m: &Exact) -> ArcPoint {
     }
 }
 
-/// A dyadic strictly between the y-values of two points (`lo` below `hi`), found
-/// by f64 bisection with exact `compare_y` verification. Handles homogeneous
-/// (w ≠ 1) and one-root coordinates.
-fn rational_between_pts_y(lo: &ArcPoint, hi: &ArcPoint) -> Exact {
-    let mut a = lo.to_f64().1;
-    let mut b = hi.to_f64().1;
-    for _ in 0..2000 {
-        let m = Exact::from_f64(0.5 * (a + b));
-        let mp = y_point(&m);
-        let lo_lt = ArcPoint::compare_y(lo, &mp) == Ordering::Less;
-        let m_lt_hi = ArcPoint::compare_y(&mp, hi) == Ordering::Less;
+/// A dyadic strictly between the coordinates of two points, found by **exact
+/// dyadic bisection** with exact `compare` verification. Handles homogeneous
+/// (w ≠ 1) and one-root coordinates, and converges even for arbitrarily close
+/// values (unlike f64 bisection, which stalls when the gap is sub-ULP).
+///
+/// `coord` extracts the affine coordinate as f64 (for the initial bracket) and
+/// `cmp` is the exact comparator; `mk` builds a point at a rational coordinate.
+fn dyadic_between<CF, CM, MK>(lo: &ArcPoint, hi: &ArcPoint, coord: CF, cmp: CM, mk: MK) -> Exact
+where
+    CF: Fn(&ArcPoint) -> f64,
+    CM: Fn(&ArcPoint, &ArcPoint) -> Ordering,
+    MK: Fn(&Exact) -> ArcPoint,
+{
+    let two = Exact::from_i64(2);
+    // Dyadic bracket [a, b] with a ≤ lo ≤ hi ≤ b, widened until exact.
+    let mut a = Exact::from_f64(coord(lo).min(coord(hi)) - 1.0);
+    let mut b = Exact::from_f64(coord(lo).max(coord(hi)) + 1.0);
+    while cmp(&mk(&a), lo) == Ordering::Greater {
+        a = &a - &two;
+    }
+    while cmp(hi, &mk(&b)) == Ordering::Greater {
+        b = &b + &two;
+    }
+    for _ in 0..4096 {
+        let m = (&a + &b).half();
+        let mp = mk(&m);
+        let lo_lt = cmp(lo, &mp) == Ordering::Less;
+        let m_lt_hi = cmp(&mp, hi) == Ordering::Less;
         if lo_lt && m_lt_hi {
             return m;
         }
         if !lo_lt {
-            a = m.to_f64();
+            a = m;
         } else {
-            b = m.to_f64();
+            b = m;
         }
     }
-    panic!("rational_between_pts_y did not converge");
+    panic!("dyadic_between did not converge (values not strictly ordered?)");
 }
 
-/// A dyadic strictly between the x-values of two points (`lo` left of `hi`).
-/// Homogeneous-aware (compares affine x, not the one-root numerators).
+fn rational_between_pts_y(lo: &ArcPoint, hi: &ArcPoint) -> Exact {
+    dyadic_between(lo, hi, |p| p.to_f64().1, ArcPoint::compare_y, y_point)
+}
+
 fn rational_between_pts_x(lo: &ArcPoint, hi: &ArcPoint) -> Exact {
-    let mut a = lo.to_f64().0;
-    let mut b = hi.to_f64().0;
-    for _ in 0..2000 {
-        let m = Exact::from_f64(0.5 * (a + b));
-        let mp = x_point(&m);
-        let lo_lt = ArcPoint::compare_x(lo, &mp) == Ordering::Less;
-        let m_lt_hi = ArcPoint::compare_x(&mp, hi) == Ordering::Less;
-        if lo_lt && m_lt_hi {
-            return m;
-        }
-        if !lo_lt {
-            a = m.to_f64();
-        } else {
-            b = m.to_f64();
-        }
-    }
-    panic!("rational_between_pts_x did not converge");
+    dyadic_between(lo, hi, |p| p.to_f64().0, ArcPoint::compare_x, x_point)
 }
 
 /// Smallest bad y strictly inside the open interval `(lo, hi)`, if any.
@@ -975,6 +978,34 @@ mod tests {
         assert!(closed(&u));
         assert_eq!(u.len(), 2, "disjoint union is two contours");
         check_contour_membership(&d1, &d2, Op::Union, &u, -6, 18);
+    }
+
+    #[test]
+    fn fuzz_random_disk_pairs_all_ops() {
+        // Random disk pairs across all four ops: reconnected contours must be
+        // closed, cover every selected atom, and preserve op(inA, inB) membership.
+        crate::rng::deadline(120, || {
+            let mut rng = crate::rng::SplitMix64::new(0xD15C);
+            for _ in 0..40 {
+                let a = disk(rng.range_i64(-3, 3), rng.range_i64(-3, 3), rng.range_i64(1, 4));
+                let b = disk(rng.range_i64(-3, 3), rng.range_i64(-3, 3), rng.range_i64(1, 4));
+                for op in [Op::Union, Op::Intersection, Op::Difference, Op::Xor] {
+                    let sel = classify_split(&a, &b, op);
+                    let cs = reconnect(&sel);
+                    assert!(closed(&cs), "closed op {op:?}");
+                    assert_eq!(flatten(&cs).len(), sel.len(), "all atoms used op {op:?}");
+                    for gx in -12..12 {
+                        for gy in -12..12 {
+                            let px = ex(gx * 2 + 1, 8);
+                            let py = ex(gy * 2 + 1, 8);
+                            let want =
+                                op_f(op, a.contains_point(&px, &py), b.contains_point(&px, &py));
+                            assert_eq!(atoms_contains(&sel, &px, &py), want, "op {op:?}");
+                        }
+                    }
+                }
+            }
+        });
     }
 
     #[test]
