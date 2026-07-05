@@ -20,8 +20,8 @@ Built incrementally against the milestone plan. Currently complete:
   interval filter, and filtered exact line predicates (`orient2d`, `compare_xy`,
   segment intersection). See [internals/exact-arithmetic.md](internals/exact-arithmetic.md).
 - **M3** — region data model: `Region`/`Contour` (CCW = solid, CW = hole), the
-  zero-copy `RegionSource`/`ContourSource` traits, exact `contains_point`
-  (winding number) and exact signed area.
+  zero-copy `RegionSource`/`ContourSource` traits, exact `contains` (winding
+  number) and exact signed area.
 - **M4** — Bentley–Ottmann sweep reporting all intersections, validated against a
   brute-force O(n²) reference over ~10,000 random trials plus rectangles/grids.
   Handles verticals and concurrency. See
@@ -46,12 +46,13 @@ Built incrementally against the milestone plan. Currently complete:
 All of the above with **zero dependencies** and clippy-clean under `-D warnings`.
 82 tests passing.
 
-- **Arc boolean (Stages 1–6)** — `arcboolean::boolean(a, b, op) -> XRegion`:
+- **Arc boolean (Stages 1–6)** — `ArcRegion::{union, intersection, difference,
+  xor} -> ExactArcRegion`:
   extract → x-monotone split → intersect (line/arc/circle) → classify by exact
   winding at rational side-points → orient interior-on-left → reconnect into
   oriented contours. Exact and square-root-free. Validated by the membership
   oracle on overlapping/nested/disjoint/co-circular disks for all four ops, and
-  by a random disk-pair fuzz. `XRegion` offers exact `contains_point` and a lossy
+  by a random disk-pair fuzz. `ExactArcRegion` offers exact `contains` and a lossy
   f64 export. See [internals/arc-geometry.md](internals/arc-geometry.md).
 
 **In progress / known limitations:** vertical straight edges (so mixed operands

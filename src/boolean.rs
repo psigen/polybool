@@ -17,7 +17,7 @@
 
 use crate::exact::Exact;
 use crate::geom::{EPoint, Orientation};
-use crate::predicates::{cmp_x, cmp_y, compare_xy_e, segment_intersection_e, SegX};
+use crate::predicates::{cmp_x, cmp_y, compare_xy_e, segment_intersection_e, SegIntersection};
 use crate::region::{Contour, Region};
 use crate::scalar::Scalar;
 use crate::traits::{ContourSource, RegionSource};
@@ -88,9 +88,9 @@ fn is_valid(edges: &[DEdge]) -> bool {
     for i in 0..edges.len() {
         for j in (i + 1)..edges.len() {
             match segment_intersection_e(&edges[i].p, &edges[i].q, &edges[j].p, &edges[j].q) {
-                SegX::None => {}
-                SegX::Overlap(..) => return false,
-                SegX::Point(pt) => {
+                SegIntersection::None => {}
+                SegIntersection::Overlap(..) => return false,
+                SegIntersection::Point(pt) => {
                     let on_i = EPoint::same_point(&pt, &edges[i].p)
                         || EPoint::same_point(&pt, &edges[i].q);
                     let on_j = EPoint::same_point(&pt, &edges[j].p)
@@ -293,12 +293,12 @@ where
     for i in 0..n {
         for j in (i + 1)..n {
             match segment_intersection_e(&all[i].p, &all[i].q, &all[j].p, &all[j].q) {
-                SegX::None => {}
-                SegX::Point(pt) => {
+                SegIntersection::None => {}
+                SegIntersection::Point(pt) => {
                     add_cut(&mut cuts, i, &all[i].clone(), &pt);
                     add_cut(&mut cuts, j, &all[j].clone(), &pt);
                 }
-                SegX::Overlap(lo, hi) => {
+                SegIntersection::Overlap(lo, hi) => {
                     for pt in [&lo, &hi] {
                         add_cut(&mut cuts, i, &all[i].clone(), pt);
                         add_cut(&mut cuts, j, &all[j].clone(), pt);
@@ -560,19 +560,19 @@ mod tests {
         let b = sq(2.0, 2.0, 4.0);
 
         let u = run(&a, &b, Op::Union);
-        assert_eq!(u.area_f64(), 28.0);
+        assert_eq!(u.area(), 28.0);
         assert_eq!(u.contours.len(), 1);
 
         let i = run(&a, &b, Op::Intersection);
-        assert_eq!(i.area_f64(), 4.0);
+        assert_eq!(i.area(), 4.0);
         assert_eq!(i.contours.len(), 1);
 
         let d = run(&a, &b, Op::Difference);
-        assert_eq!(d.area_f64(), 12.0);
+        assert_eq!(d.area(), 12.0);
         assert_eq!(d.contours.len(), 1);
 
         let x = run(&a, &b, Op::Xor);
-        assert_eq!(x.area_f64(), 24.0);
+        assert_eq!(x.area(), 24.0);
         // XOR encloses the overlap square as a hole → outer + hole.
         assert_eq!(x.contours.len(), 2);
     }
@@ -581,10 +581,10 @@ mod tests {
     fn disjoint_rectangles() {
         let a = sq(0.0, 0.0, 1.0);
         let b = sq(3.0, 3.0, 1.0);
-        assert_eq!(run(&a, &b, Op::Union).area_f64(), 2.0);
+        assert_eq!(run(&a, &b, Op::Union).area(), 2.0);
         assert!(run(&a, &b, Op::Intersection).contours.is_empty());
-        assert_eq!(run(&a, &b, Op::Difference).area_f64(), 1.0);
-        assert_eq!(run(&a, &b, Op::Xor).area_f64(), 2.0);
+        assert_eq!(run(&a, &b, Op::Difference).area(), 1.0);
+        assert_eq!(run(&a, &b, Op::Xor).area(), 2.0);
     }
 
     #[test]
@@ -592,14 +592,14 @@ mod tests {
         let big = sq(0.0, 0.0, 10.0);
         let small = sq(3.0, 3.0, 2.0);
         // small ⊂ big.
-        assert_eq!(run(&big, &small, Op::Union).area_f64(), 100.0);
-        assert_eq!(run(&big, &small, Op::Intersection).area_f64(), 4.0);
+        assert_eq!(run(&big, &small, Op::Union).area(), 100.0);
+        assert_eq!(run(&big, &small, Op::Intersection).area(), 4.0);
         // big − small has a hole.
         let d = run(&big, &small, Op::Difference);
-        assert_eq!(d.area_f64(), 96.0);
+        assert_eq!(d.area(), 96.0);
         assert_eq!(d.contours.len(), 2);
         // Identical.
-        assert_eq!(run(&big, &big, Op::Intersection).area_f64(), 100.0);
+        assert_eq!(run(&big, &big, Op::Intersection).area(), 100.0);
         assert!(run(&big, &big, Op::Difference).contours.is_empty());
         assert!(run(&big, &big, Op::Xor).contours.is_empty());
     }
@@ -644,7 +644,7 @@ mod tests {
         let a = rect(0.0, 0.0, 2.0, 2.0);
         let b = rect(2.0, 0.0, 2.0, 2.0);
         let u = run(&a, &b, Op::Union);
-        assert_eq!(u.area_f64(), 8.0);
+        assert_eq!(u.area(), 8.0);
         assert_eq!(u.contours.len(), 1);
         // Intersection of edge-sharing rectangles is empty (measure zero).
         assert!(run(&a, &b, Op::Intersection).contours.is_empty());

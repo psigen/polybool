@@ -75,7 +75,7 @@ impl EPoint {
     }
 
     /// A homogeneous point, normalized so that `w > 0`.
-    pub fn homogeneous(x: Exact, y: Exact, w: Exact) -> Self {
+    pub(crate) fn homogeneous(x: Exact, y: Exact, w: Exact) -> Self {
         match w.sign() {
             Ordering::Less => EPoint { x: -x, y: -y, w: -w },
             _ => EPoint { x, y, w },
@@ -83,13 +83,13 @@ impl EPoint {
     }
 
     /// From an input point (exactly).
-    pub fn from_point<T: crate::scalar::Scalar>(p: &Point<T>) -> Self {
+    pub(crate) fn from_point<T: crate::scalar::Scalar>(p: &Point<T>) -> Self {
         EPoint::affine(p.x.to_exact(), p.y.to_exact())
     }
 
     /// Orientation of `(p, q, r)` as the sign of the 3×3 homogeneous
     /// determinant. With all `w > 0` this is exactly the affine orientation.
-    pub fn orient2d(p: &EPoint, q: &EPoint, r: &EPoint) -> Orientation {
+    pub(crate) fn orient2d(p: &EPoint, q: &EPoint, r: &EPoint) -> Orientation {
         // det = x_p (y_q w_r − w_q y_r)
         //     − y_p (x_q w_r − w_q x_r)
         //     + w_p (x_q y_r − y_q x_r)
@@ -102,7 +102,7 @@ impl EPoint {
 
     /// Lexicographic compare by x then y (exact). `w > 0` on both, so
     /// `x_p/w_p ⋛ x_q/w_q ⟺ x_p·w_q ⋛ x_q·w_p`.
-    pub fn compare_xy(p: &EPoint, q: &EPoint) -> Ordering {
+    pub(crate) fn compare_xy(p: &EPoint, q: &EPoint) -> Ordering {
         let lhs = &p.x * &q.w;
         let rhs = &q.x * &p.w;
         match lhs.cmp(&rhs) {
@@ -116,13 +116,13 @@ impl EPoint {
     }
 
     /// Exact equality of the represented affine points.
-    pub fn same_point(p: &EPoint, q: &EPoint) -> bool {
+    pub(crate) fn same_point(p: &EPoint, q: &EPoint) -> bool {
         EPoint::compare_xy(p, q) == Ordering::Equal
             && (&p.y * &q.w).cmp(&(&q.y * &p.w)) == Ordering::Equal
     }
 
     /// The midpoint of two points, exactly.
-    pub fn midpoint(p: &EPoint, q: &EPoint) -> EPoint {
+    pub(crate) fn midpoint(p: &EPoint, q: &EPoint) -> EPoint {
         // ((px·qw + qx·pw), (py·qw + qy·pw), 2·pw·qw)
         let x = &(&p.x * &q.w) + &(&q.x * &p.w);
         let y = &(&p.y * &q.w) + &(&q.y * &p.w);
@@ -133,7 +133,7 @@ impl EPoint {
     /// The affine direction vector of `p → q`, scaled by the (positive) common
     /// denominator `p.w·q.w`, i.e. `(qx·pw − px·qw, qy·pw − py·qw)`. Direction and
     /// sign are preserved (the scale factor is positive).
-    pub fn direction(p: &EPoint, q: &EPoint) -> (Exact, Exact) {
+    pub(crate) fn direction(p: &EPoint, q: &EPoint) -> (Exact, Exact) {
         let dx = &(&q.x * &p.w) - &(&p.x * &q.w);
         let dy = &(&q.y * &p.w) - &(&p.y * &q.w);
         (dx, dy)

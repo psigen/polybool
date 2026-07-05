@@ -18,10 +18,16 @@
 //! **Scope note:** vertical segments are not yet handled (see [`is_vertical`]);
 //! the M4 validation runs on non-vertical inputs. Vertical/grid support and the
 //! collinear-overlap cases come next.
+//!
+//! This standalone Bentley–Ottmann engine is validated by its own tests but is
+//! **not yet wired into the boolean pipeline** (which uses the O(n²) arrangement
+//! in `boolean.rs`); it is kept for the planned performance milestone. Hence the
+//! module-wide `dead_code` allowance.
+#![allow(dead_code)]
 
 use crate::geom::{EPoint, Orientation, Point};
 use crate::predicates::{
-    compare_xy_e, contains_interior_e, segment_intersection_e, SegX,
+    compare_xy_e, contains_interior_e, segment_intersection_e, SegIntersection,
 };
 use crate::scalar::Scalar;
 use std::collections::{BTreeMap, HashSet};
@@ -225,7 +231,7 @@ fn find_event(
 ) {
     let s = &segments[lo];
     let t = &segments[hi];
-    if let SegX::Point(x) = segment_intersection_e(&s.a, &s.b, &t.a, &t.b) {
+    if let SegIntersection::Point(x) = segment_intersection_e(&s.a, &s.b, &t.a, &t.b) {
         if compare_xy_e(&x, p) == std::cmp::Ordering::Greater {
             queue.entry(Key(x)).or_default();
         }
@@ -244,14 +250,14 @@ pub fn brute_force_intersections(segments: &[Segment]) -> Vec<EPoint> {
                 &segments[j].a,
                 &segments[j].b,
             ) {
-                SegX::Point(p) => {
+                SegIntersection::Point(p) => {
                     pts.insert(Key(p), ());
                 }
-                SegX::Overlap(lo, hi) => {
+                SegIntersection::Overlap(lo, hi) => {
                     pts.insert(Key(lo), ());
                     pts.insert(Key(hi), ());
                 }
-                SegX::None => {}
+                SegIntersection::None => {}
             }
         }
     }
@@ -399,7 +405,7 @@ mod tests {
     fn has_overlap(segs: &[Segment]) -> bool {
         for i in 0..segs.len() {
             for j in (i + 1)..segs.len() {
-                if let SegX::Overlap(..) =
+                if let SegIntersection::Overlap(..) =
                     segment_intersection_e(&segs[i].a, &segs[i].b, &segs[j].a, &segs[j].b)
                 {
                     return true;

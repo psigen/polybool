@@ -64,11 +64,13 @@ impl OneRoot {
     }
 
     /// Is this exactly zero?
+    #[allow(dead_code)]
     pub fn is_zero(&self) -> bool {
         self.sign() == Ordering::Equal
     }
 
     /// Negate.
+    #[allow(dead_code)]
     pub fn neg(&self) -> OneRoot {
         OneRoot { p: -self.p.clone(), q: -self.q.clone(), s: self.s.clone() }
     }
@@ -135,6 +137,7 @@ impl OneRoot {
     /// Rigorous dyadic enclosure `(lo, hi)` with `lo ≤ p+q√s ≤ hi`, built from
     /// `Exact::sqrt_bounds` (width shrinks as `k` grows). Exact — the basis for
     /// [`rational_between`].
+    #[allow(dead_code)]
     pub fn enclosure(&self, k: u32) -> (Exact, Exact) {
         if self.q.sign() == Ordering::Equal || self.s.sign() == Ordering::Equal {
             return (self.p.clone(), self.p.clone());
@@ -153,6 +156,7 @@ impl OneRoot {
 /// Tries an `f64` midpoint (verified exactly), then refines rigorous enclosures
 /// until they separate and returns their midpoint. Terminates by the
 /// root-separation bound (distinct one-root values are bounded apart).
+#[allow(dead_code)]
 pub fn rational_between(a: &OneRoot, b: &OneRoot) -> Exact {
     // Fast path: f64 midpoint, verified exactly against a and b.
     let (af, bf) = (a.to_f64(), b.to_f64());

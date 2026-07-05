@@ -34,6 +34,7 @@ pub fn orient2d<T: Scalar>(a: &Point<T>, b: &Point<T>, c: &Point<T>) -> Orientat
 /// Exact: the comparison is on the coordinate values themselves, which the
 /// scalar's own ordering decides exactly. Inputs are validated finite, so the
 /// partial order is total here.
+#[allow(dead_code)]
 pub fn compare_xy<T: Scalar>(a: &Point<T>, b: &Point<T>) -> Ordering {
     match a.x.partial_cmp(&b.x).expect("finite coordinates") {
         Ordering::Equal => a.y.partial_cmp(&b.y).expect("finite coordinates"),
@@ -43,7 +44,7 @@ pub fn compare_xy<T: Scalar>(a: &Point<T>, b: &Point<T>) -> Ordering {
 
 /// Result of intersecting two closed line segments.
 #[derive(Clone, Debug)]
-pub enum SegX {
+pub enum SegIntersection {
     /// No intersection.
     None,
     /// A single shared point (a proper crossing, or a touch at an endpoint).
@@ -76,6 +77,7 @@ fn line_cross(a1: &EPoint, a2: &EPoint, b1: &EPoint, b2: &EPoint) -> EPoint {
 
 /// Is affine point `p` within the axis-aligned bounding box of segment
 /// `(s1, s2)`? (Used, together with collinearity, as an on-segment test.)
+#[allow(dead_code)]
 fn in_bbox<T: Scalar>(p: &EPoint, s1: &Point<T>, s2: &Point<T>) -> bool {
     let e1 = EPoint::from_point(s1);
     let e2 = EPoint::from_point(s2);
@@ -87,12 +89,13 @@ fn in_bbox<T: Scalar>(p: &EPoint, s1: &Point<T>, s2: &Point<T>) -> bool {
 }
 
 /// Intersect two closed line segments `(a1,a2)` and `(b1,b2)`.
+#[allow(dead_code)]
 pub fn segment_intersection<T: Scalar>(
     a1: &Point<T>,
     a2: &Point<T>,
     b1: &Point<T>,
     b2: &Point<T>,
-) -> SegX {
+) -> SegIntersection {
     let d1 = orient2d(b1, b2, a1);
     let d2 = orient2d(b1, b2, a2);
     let d3 = orient2d(a1, a2, b1);
@@ -110,7 +113,7 @@ pub fn segment_intersection<T: Scalar>(
             &EPoint::from_point(b1),
             &EPoint::from_point(b2),
         );
-        return SegX::Point(p);
+        return SegIntersection::Point(p);
     }
 
     // Collinear case: all four orientations are Collinear.
@@ -129,29 +132,30 @@ pub fn segment_intersection<T: Scalar>(
     let b1e = EPoint::from_point(b1);
     let b2e = EPoint::from_point(b2);
     if d1 == Orientation::Collinear && in_bbox(&a1e, b1, b2) {
-        return SegX::Point(a1e);
+        return SegIntersection::Point(a1e);
     }
     if d2 == Orientation::Collinear && in_bbox(&a2e, b1, b2) {
-        return SegX::Point(a2e);
+        return SegIntersection::Point(a2e);
     }
     if d3 == Orientation::Collinear && in_bbox(&b1e, a1, a2) {
-        return SegX::Point(b1e);
+        return SegIntersection::Point(b1e);
     }
     if d4 == Orientation::Collinear && in_bbox(&b2e, a1, a2) {
-        return SegX::Point(b2e);
+        return SegIntersection::Point(b2e);
     }
 
-    SegX::None
+    SegIntersection::None
 }
 
 /// Overlap of two collinear segments. Returns the shared sub-segment (or `None`
 /// if they only touch at a single shared endpoint / are disjoint on the line).
+#[allow(dead_code)]
 fn collinear_overlap<T: Scalar>(
     a1: &Point<T>,
     a2: &Point<T>,
     b1: &Point<T>,
     b2: &Point<T>,
-) -> SegX {
+) -> SegIntersection {
     // Order each segment's endpoints, then the overlap is [max(los), min(his)].
     let a1e = EPoint::from_point(a1);
     let a2e = EPoint::from_point(a2);
@@ -163,12 +167,13 @@ fn collinear_overlap<T: Scalar>(
     let lo = if EPoint::compare_xy(&alo, &blo) == Ordering::Less { blo } else { alo };
     let hi = if EPoint::compare_xy(&ahi, &bhi) == Ordering::Less { ahi } else { bhi };
     match EPoint::compare_xy(&lo, &hi) {
-        Ordering::Less => SegX::Overlap(lo, hi),
-        Ordering::Equal => SegX::Point(lo), // touch at a single point
-        Ordering::Greater => SegX::None,    // disjoint along the line
+        Ordering::Less => SegIntersection::Overlap(lo, hi),
+        Ordering::Equal => SegIntersection::Point(lo), // touch at a single point
+        Ordering::Greater => SegIntersection::None,    // disjoint along the line
     }
 }
 
+#[allow(dead_code)]
 fn order(p: EPoint, q: EPoint) -> (EPoint, EPoint) {
     if EPoint::compare_xy(&p, &q) == Ordering::Greater {
         (q, p)
@@ -193,6 +198,7 @@ fn in_bbox_e(p: &EPoint, s1: &EPoint, s2: &EPoint) -> bool {
 
 /// Does exact point `p` lie in the **open interior** of exact segment `(s1, s2)`
 /// (collinear and strictly between the endpoints)?
+#[allow(dead_code)]
 pub fn contains_interior_e(s1: &EPoint, s2: &EPoint, p: &EPoint) -> bool {
     EPoint::orient2d(s1, s2, p) == Orientation::Collinear
         && compare_xy_e(s1, p) == Ordering::Less
@@ -202,7 +208,7 @@ pub fn contains_interior_e(s1: &EPoint, s2: &EPoint, p: &EPoint) -> bool {
 /// Intersect two closed segments given as exact homogeneous endpoints. Mirrors
 /// [`segment_intersection`] but on `EPoint`s, for the sweep and brute-force
 /// reference (both use exact orientation, so they agree by construction).
-pub fn segment_intersection_e(a1: &EPoint, a2: &EPoint, b1: &EPoint, b2: &EPoint) -> SegX {
+pub fn segment_intersection_e(a1: &EPoint, a2: &EPoint, b1: &EPoint, b2: &EPoint) -> SegIntersection {
     let o = EPoint::orient2d;
     let d1 = o(b1, b2, a1);
     let d2 = o(b1, b2, a2);
@@ -212,7 +218,7 @@ pub fn segment_intersection_e(a1: &EPoint, a2: &EPoint, b1: &EPoint, b2: &EPoint
         x != Orientation::Collinear && y != Orientation::Collinear && x != y
     };
     if straddle(d1, d2) && straddle(d3, d4) {
-        return SegX::Point(line_cross(a1, a2, b1, b2));
+        return SegIntersection::Point(line_cross(a1, a2, b1, b2));
     }
     if d1 == Orientation::Collinear
         && d2 == Orientation::Collinear
@@ -225,25 +231,25 @@ pub fn segment_intersection_e(a1: &EPoint, a2: &EPoint, b1: &EPoint, b2: &EPoint
         let lo = if compare_xy_e(&alo, &blo) == Ordering::Less { blo } else { alo };
         let hi = if compare_xy_e(&ahi, &bhi) == Ordering::Less { ahi } else { bhi };
         return match compare_xy_e(&lo, &hi) {
-            Ordering::Less => SegX::Overlap(lo, hi),
-            Ordering::Equal => SegX::Point(lo),
-            Ordering::Greater => SegX::None,
+            Ordering::Less => SegIntersection::Overlap(lo, hi),
+            Ordering::Equal => SegIntersection::Point(lo),
+            Ordering::Greater => SegIntersection::None,
         };
     }
     // Endpoint incidence.
     if d1 == Orientation::Collinear && in_bbox_e(a1, b1, b2) {
-        return SegX::Point(a1.clone());
+        return SegIntersection::Point(a1.clone());
     }
     if d2 == Orientation::Collinear && in_bbox_e(a2, b1, b2) {
-        return SegX::Point(a2.clone());
+        return SegIntersection::Point(a2.clone());
     }
     if d3 == Orientation::Collinear && in_bbox_e(b1, a1, a2) {
-        return SegX::Point(b1.clone());
+        return SegIntersection::Point(b1.clone());
     }
     if d4 == Orientation::Collinear && in_bbox_e(b2, a1, a2) {
-        return SegX::Point(b2.clone());
+        return SegIntersection::Point(b2.clone());
     }
-    SegX::None
+    SegIntersection::None
 }
 
 fn order_e(p: EPoint, q: EPoint) -> (EPoint, EPoint) {
@@ -265,6 +271,7 @@ pub(crate) fn cmp_y(a: &EPoint, b: &EPoint) -> Ordering {
 }
 
 /// Exact orientation with a mix of input and computed exact points (oracle/tests).
+#[allow(dead_code)]
 pub fn orient2d_exact(p: &EPoint, q: &EPoint, r: &EPoint) -> Orientation {
     EPoint::orient2d(p, q, r)
 }
@@ -326,7 +333,7 @@ mod tests {
             let a2 = pi(rng.range_i64(-1000, 1000), rng.range_i64(-1000, 1000));
             let b1 = pi(rng.range_i64(-1000, 1000), rng.range_i64(-1000, 1000));
             let b2 = pi(rng.range_i64(-1000, 1000), rng.range_i64(-1000, 1000));
-            if let SegX::Point(x) = segment_intersection(&a1, &a2, &b1, &b2) {
+            if let SegIntersection::Point(x) = segment_intersection(&a1, &a2, &b1, &b2) {
                 // Only check proper crossings (interior); endpoint touches also fine.
                 let e = |pt: &Point<i64>| EPoint::from_point(pt);
                 // X lies exactly on line A and line B.
@@ -346,7 +353,7 @@ mod tests {
         // Unit X: segments (0,0)-(4,4) and (0,4)-(4,0) cross at (2,2).
         let x = segment_intersection(&p(0.0, 0.0), &p(4.0, 4.0), &p(0.0, 4.0), &p(4.0, 0.0));
         match x {
-            SegX::Point(e) => {
+            SegIntersection::Point(e) => {
                 let (fx, fy) = e.to_f64();
                 assert!((fx - 2.0).abs() < 1e-12 && (fy - 2.0).abs() < 1e-12);
             }
@@ -359,12 +366,12 @@ mod tests {
         // Parallel, no intersection.
         assert!(matches!(
             segment_intersection(&p(0.0, 0.0), &p(1.0, 0.0), &p(0.0, 1.0), &p(1.0, 1.0)),
-            SegX::None
+            SegIntersection::None
         ));
         // Far apart.
         assert!(matches!(
             segment_intersection(&p(0.0, 0.0), &p(1.0, 0.0), &p(5.0, 5.0), &p(6.0, 6.0)),
-            SegX::None
+            SegIntersection::None
         ));
     }
 
@@ -372,7 +379,7 @@ mod tests {
     fn collinear_overlap_cases() {
         // Overlapping collinear segments [0,3] and [2,5] on the x-axis → [2,3].
         match segment_intersection(&p(0.0, 0.0), &p(3.0, 0.0), &p(2.0, 0.0), &p(5.0, 0.0)) {
-            SegX::Overlap(lo, hi) => {
+            SegIntersection::Overlap(lo, hi) => {
                 assert!((lo.to_f64().0 - 2.0).abs() < 1e-12);
                 assert!((hi.to_f64().0 - 3.0).abs() < 1e-12);
             }
@@ -380,13 +387,13 @@ mod tests {
         }
         // Touch at a single shared endpoint [0,2] and [2,4] → point (2,0).
         match segment_intersection(&p(0.0, 0.0), &p(2.0, 0.0), &p(2.0, 0.0), &p(4.0, 0.0)) {
-            SegX::Point(e) => assert!((e.to_f64().0 - 2.0).abs() < 1e-12),
+            SegIntersection::Point(e) => assert!((e.to_f64().0 - 2.0).abs() < 1e-12),
             other => panic!("expected touch point, got {other:?}"),
         }
         // Disjoint on the same line [0,1] and [3,4] → none.
         assert!(matches!(
             segment_intersection(&p(0.0, 0.0), &p(1.0, 0.0), &p(3.0, 0.0), &p(4.0, 0.0)),
-            SegX::None
+            SegIntersection::None
         ));
     }
 
@@ -394,7 +401,7 @@ mod tests {
     fn endpoint_touch_t_junction() {
         // T-junction: b1=(2,0) lies on segment a=(0,0)-(4,0); b=(2,0)-(2,3).
         match segment_intersection(&p(0.0, 0.0), &p(4.0, 0.0), &p(2.0, 0.0), &p(2.0, 3.0)) {
-            SegX::Point(e) => {
+            SegIntersection::Point(e) => {
                 let (fx, fy) = e.to_f64();
                 assert!((fx - 2.0).abs() < 1e-12 && fy.abs() < 1e-12);
             }

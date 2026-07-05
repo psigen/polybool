@@ -15,12 +15,12 @@ fn oracle(a: &Region<f64>, b: &Region<f64>, op: Op, lo: i64, hi: i64) {
             let px = gx as f64 * 0.5 + 0.25;
             let py = gy as f64 * 0.5 + 0.25;
             let want = match op {
-                Op::Union => a.contains_point(&px, &py) || b.contains_point(&px, &py),
-                Op::Intersection => a.contains_point(&px, &py) && b.contains_point(&px, &py),
-                Op::Difference => a.contains_point(&px, &py) && !b.contains_point(&px, &py),
-                Op::Xor => a.contains_point(&px, &py) ^ b.contains_point(&px, &py),
+                Op::Union => a.contains(px, py) || b.contains(px, py),
+                Op::Intersection => a.contains(px, py) && b.contains(px, py),
+                Op::Difference => a.contains(px, py) && !b.contains(px, py),
+                Op::Xor => a.contains(px, py) ^ b.contains(px, py),
             };
-            assert_eq!(r.contains_point(&px, &py), want, "op {op:?} at ({px},{py})");
+            assert_eq!(r.contains(px, py), want, "op {op:?} at ({px},{py})");
         }
     }
 }
@@ -35,7 +35,7 @@ fn corner_touch_union() {
     let a = rect(0.0, 0.0, 1.0, 1.0);
     let b = rect(1.0, 1.0, 1.0, 1.0);
     let u = a.union(&b).unwrap();
-    assert_eq!(u.area_f64(), 2.0);
+    assert_eq!(u.area(), 2.0);
     for op in [Op::Union, Op::Intersection, Op::Difference, Op::Xor] {
         oracle(&a, &b, op, -2, 8);
     }
@@ -47,7 +47,7 @@ fn diagonal_corner_touch() {
     let a = rect(0.0, 0.0, 2.0, 2.0);
     let b = rect(2.0, 2.0, 2.0, 2.0);
     let u = a.union(&b).unwrap();
-    assert_eq!(u.area_f64(), 8.0);
+    assert_eq!(u.area(), 8.0);
     oracle(&a, &b, Op::Union, -2, 14);
 }
 
@@ -58,7 +58,7 @@ fn anti_parallel_shared_edge() {
     let a = rect(0.0, 0.0, 2.0, 2.0);
     let b = rect(0.0, -2.0, 2.0, 2.0);
     let u = a.union(&b).unwrap();
-    assert_eq!(u.area_f64(), 8.0);
+    assert_eq!(u.area(), 8.0);
     assert_eq!(u.contours.len(), 1);
     for op in [Op::Union, Op::Intersection, Op::Difference, Op::Xor] {
         oracle(&a, &b, op, -6, 6);
@@ -73,10 +73,10 @@ fn island_in_hole_membership() {
     r.push(Contour::polygon(vec![[2.0, 8.0], [8.0, 8.0], [8.0, 2.0], [2.0, 2.0]]));
     // Island [4,6]² (CCW).
     r.push(Contour::polygon(vec![[4.0, 4.0], [6.0, 4.0], [6.0, 6.0], [4.0, 6.0]]));
-    assert!(r.contains_point(&1.0, &1.0), "solid ring");
-    assert!(!r.contains_point(&3.0, &3.0), "hole");
-    assert!(r.contains_point(&5.0, &5.0), "island");
-    assert_eq!(r.area_f64(), 100.0 - 36.0 + 4.0);
+    assert!(r.contains(1.0, 1.0), "solid ring");
+    assert!(!r.contains(3.0, 3.0), "hole");
+    assert!(r.contains(5.0, 5.0), "island");
+    assert_eq!(r.area(), 100.0 - 36.0 + 4.0);
 }
 
 #[test]
@@ -100,7 +100,7 @@ fn three_rectangles_common_corner() {
     let c = rect(-1.0, 0.0, 1.0, 1.0); // upper-left
     // (A ∪ B) ∪ C, all meeting at origin.
     let u = ab.union(&c).unwrap();
-    assert_eq!(u.area_f64(), 3.0);
+    assert_eq!(u.area(), 3.0);
     oracle(&ab, &c, Op::Union, -4, 4);
 }
 
@@ -112,9 +112,9 @@ fn large_integer_coordinates() {
     let b = rect(s / 2.0, s / 2.0, s, s);
     let u = a.union(&b).unwrap();
     // 2·s² − (s/2)² overlap = 2e12 − 2.5e11.
-    assert_eq!(u.area_f64(), 2.0 * s * s - (s / 2.0) * (s / 2.0));
+    assert_eq!(u.area(), 2.0 * s * s - (s / 2.0) * (s / 2.0));
     // Intersection area = (s/2)².
-    assert_eq!(a.intersection(&b).unwrap().area_f64(), (s / 2.0) * (s / 2.0));
+    assert_eq!(a.intersection(&b).unwrap().area(), (s / 2.0) * (s / 2.0));
 }
 
 #[test]
@@ -146,8 +146,8 @@ fn incremental_union_of_many_rectangles() {
         for gy in -2..26 {
             let px = gx as f64 * 0.5 + 0.25;
             let py = gy as f64 * 0.5 + 0.25;
-            let want = rects.iter().any(|r| r.contains_point(&px, &py));
-            assert_eq!(acc.contains_point(&px, &py), want, "at ({px},{py})");
+            let want = rects.iter().any(|r| r.contains(px, py));
+            assert_eq!(acc.contains(px, py), want, "at ({px},{py})");
         }
     }
 }
@@ -163,10 +163,10 @@ fn identity_roundtrip() {
         for gy in -2..16 {
             let px = gx as f64 * 0.5 + 0.25;
             let py = gy as f64 * 0.5 + 0.25;
-            assert_eq!(u.contains_point(&px, &py), u2.contains_point(&px, &py));
+            assert_eq!(u.contains(px, py), u2.contains(px, py));
         }
     }
-    assert_eq!(u.area_f64(), u2.area_f64());
+    assert_eq!(u.area(), u2.area());
 }
 
 #[test]

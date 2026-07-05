@@ -9,6 +9,8 @@
 //! as the membership oracle once arcs flow through the boolean pipeline.
 
 use crate::arc::Arc;
+use crate::arcboolean::{self, ExactArcRegion};
+use crate::boolean::Op;
 use crate::exact::Exact;
 use crate::geom::{EPoint, Orientation};
 use crate::predicates::cmp_y;
@@ -38,7 +40,7 @@ impl ArcRegion {
 
     /// A full circle as a single contour of two semicircle arcs, oriented CCW
     /// (solid) or CW (hole). `r` is the (integer-friendly) radius.
-    pub fn circle_contour(cx: &Exact, cy: &Exact, r: &Exact, ccw: bool) -> Vec<Edge> {
+    pub(crate) fn circle_contour(cx: &Exact, cy: &Exact, r: &Exact, ccw: bool) -> Vec<Edge> {
         let right = EPoint::affine(cx + r, cy.clone());
         let left = EPoint::affine(cx - r, cy.clone());
         vec![
@@ -47,9 +49,62 @@ impl ArcRegion {
         ]
     }
 
-    /// Push a full circle contour.
-    pub fn push_circle(&mut self, cx: &Exact, cy: &Exact, r: &Exact, ccw: bool) {
-        self.contours.push(Self::circle_contour(cx, cy, r, ccw));
+    /// A solid disk (CCW) of radius `r` centered at `(cx, cy)`.
+    pub fn disk(cx: impl Into<Exact>, cy: impl Into<Exact>, r: impl Into<Exact>) -> Self {
+        let mut a = ArcRegion::new();
+        a.push_disk(cx, cy, r, true);
+        a
+    }
+
+    /// A single CW circle contour — a hole. Add it to a solid region (e.g. push
+    /// it onto a [`disk`](ArcRegion::disk) via [`push_disk`](ArcRegion::push_disk)
+    /// with `solid = false`) to carve an annulus. For a plain ring,
+    /// `disk(cx, cy, r_outer).difference(&disk(cx, cy, r_inner))` is simpler.
+    pub fn hole(cx: impl Into<Exact>, cy: impl Into<Exact>, r: impl Into<Exact>) -> Self {
+        let mut a = ArcRegion::new();
+        a.push_disk(cx, cy, r, false);
+        a
+    }
+
+    /// Add a circle contour: `solid` = CCW filled region, `!solid` = CW hole.
+    pub fn push_disk(
+        &mut self,
+        cx: impl Into<Exact>,
+        cy: impl Into<Exact>,
+        r: impl Into<Exact>,
+        solid: bool,
+    ) {
+        self.contours.push(Self::circle_contour(&cx.into(), &cy.into(), &r.into(), solid));
+    }
+
+    /// Union with another arc region (`self ∪ other`).
+    ///
+    /// Returns an [`ExactArcRegion`] directly (not a `Result`): arc boolean has
+    /// no failure path today. (Contrast [`Region`](crate::region::Region), whose
+    /// ops return `Result` because they validate self-intersection.)
+    pub fn union(&self, other: &ArcRegion) -> ExactArcRegion {
+        arcboolean::boolean(self, other, Op::Union)
+    }
+
+    /// Intersection with another arc region (`self ∩ other`). See [`union`](ArcRegion::union).
+    pub fn intersection(&self, other: &ArcRegion) -> ExactArcRegion {
+        arcboolean::boolean(self, other, Op::Intersection)
+    }
+
+    /// Difference (`self − other`). See [`union`](ArcRegion::union).
+    pub fn difference(&self, other: &ArcRegion) -> ExactArcRegion {
+        arcboolean::boolean(self, other, Op::Difference)
+    }
+
+    /// Symmetric difference (`self ⊕ other`). See [`union`](ArcRegion::union).
+    pub fn xor(&self, other: &ArcRegion) -> ExactArcRegion {
+        arcboolean::boolean(self, other, Op::Xor)
+    }
+
+    /// Exact point-in-region test by the non-zero winding rule (ergonomic form
+    /// taking coordinates by value).
+    pub fn contains(&self, x: impl Into<Exact>, y: impl Into<Exact>) -> bool {
+        self.contains_point(&x.into(), &y.into())
     }
 
     /// Exact point-in-region test by the non-zero winding rule.
@@ -117,7 +172,7 @@ mod tests {
     #[test]
     fn disk_region() {
         let mut r = ArcRegion::new();
-        r.push_circle(&e(0), &e(0), &e(1), true);
+        r.push_disk(e(0), e(0), e(1), true);
         // Inside (ray y avoids the y=0 junction line).
         assert!(r.contains_point(&e(0), &e_frac(1, 2))); // (0, 0.5)
         assert!(r.contains_point(&e_frac(1, 2), &e_frac(1, 4))); // (0.5, 0.25)
@@ -130,8 +185,8 @@ mod tests {
     fn annulus() {
         // Outer circle r=2 CCW, inner circle r=1 CW → annulus.
         let mut r = ArcRegion::new();
-        r.push_circle(&e(0), &e(0), &e(2), true);
-        r.push_circle(&e(0), &e(0), &e(1), false);
+        r.push_disk(e(0), e(0), e(2), true);
+        r.push_disk(e(0), e(0), e(1), false);
         // Between r=1 and r=2 → inside.
         assert!(r.contains_point(&e_frac(3, 2), &e_frac(1, 4))); // (1.5, 0.25)
         // Inside inner hole → outside.

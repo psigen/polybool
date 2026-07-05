@@ -9,7 +9,7 @@ page describes how that is done with zero external dependencies and no `sqrt`.
 
 | Type | File | Role |
 |------|------|------|
-| `BigInt` | [`src/int.rs`](../../src/int.rs) | arbitrary-precision signed integer; ring ops (`+ − ×`), compare, sign. **No division.** |
+| `BigInt` | [`src/int.rs`](../../src/int.rs) | signed integer with an inline `i128` fast path and an arbitrary-precision fallback; ring ops (`+ − ×`), compare, sign. **No division.** |
 | `Exact` | [`src/exact.rs`](../../src/exact.rs) | exact dyadic value `mantissa · 2^exp`; represents every `f64` and integer exactly |
 | `Interval` | [`src/interval.rs`](../../src/interval.rs) | conservative `f64` interval `[lo, hi]` — the fast-path filter |
 | predicates | [`src/predicates.rs`](../../src/predicates.rs) | `orient2d`, `compare_xy`, segment intersection |

@@ -34,7 +34,7 @@ impl Circle {
 /// `x, y` may be one-root numbers and `w` is a positive rational. Rational
 /// (line-arrangement) points embed here with `q = 0`.
 #[derive(Clone, Debug)]
-pub struct ArcPoint {
+pub(crate) struct ArcPoint {
     pub x: OneRoot,
     pub y: OneRoot,
     pub w: Exact,
@@ -95,6 +95,7 @@ impl ArcPoint {
 
     /// Exact lexicographic (x then y) comparison across extensions — the event
     /// ordering for the arc sweep.
+    #[allow(dead_code)]
     pub fn compare_xy(a: &ArcPoint, b: &ArcPoint) -> Ordering {
         match Self::compare_x(a, b) {
             Ordering::Equal => Self::compare_y(a, b),
@@ -131,7 +132,7 @@ impl ArcPoint {
 // short-lived return value, so we keep the ergonomic (unboxed) form.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
-pub enum CircleX {
+pub(crate) enum CircleIntersection {
     /// No intersection.
     None,
     /// Tangent: a single (rational) point.
@@ -143,7 +144,7 @@ pub enum CircleX {
 }
 
 /// Intersect two circles exactly.
-pub fn circle_circle(c0: &Circle, c1: &Circle) -> CircleX {
+pub(crate) fn circle_circle(c0: &Circle, c1: &Circle) -> CircleIntersection {
     // Radical line: A x + B y + K = 0, obtained by subtracting the two circle
     // equations (the quadratic terms cancel).
     let a = &Exact::from_i64(2) * &(&c1.cx - &c0.cx);
@@ -155,16 +156,16 @@ pub fn circle_circle(c0: &Circle, c1: &Circle) -> CircleX {
     if a.sign() == Ordering::Equal && b.sign() == Ordering::Equal {
         // Concentric.
         return if c0.r2 == c1.r2 {
-            CircleX::Same
+            CircleIntersection::Same
         } else {
-            CircleX::None
+            CircleIntersection::None
         };
     }
     line_circle(&a, &b, &k, c0)
 }
 
 /// Intersect the line `A·x + B·y + K = 0` with a circle, exactly.
-pub fn line_circle(a: &Exact, b: &Exact, k: &Exact, c: &Circle) -> CircleX {
+pub(crate) fn line_circle(a: &Exact, b: &Exact, k: &Exact, c: &Circle) -> CircleIntersection {
     // L2 = A² + B² > 0 ; g = A·cx + B·cy + K (signed distance × √L2)
     let l2 = &(a * a) + &(b * b);
     let g = &(&(a * &c.cx) + &(b * &c.cy)) + k;
@@ -175,8 +176,8 @@ pub fn line_circle(a: &Exact, b: &Exact, k: &Exact, c: &Circle) -> CircleX {
     // Discriminant: disc = r²·L2 − g²  (≥ 0 ⟺ real intersection)
     let disc = &(&c.r2 * &l2) - &(&g * &g);
     match disc.sign() {
-        Ordering::Less => CircleX::None,
-        Ordering::Equal => CircleX::Tangent(ArcPoint {
+        Ordering::Less => CircleIntersection::None,
+        Ordering::Equal => CircleIntersection::Tangent(ArcPoint {
             x: OneRoot::rational(fx),
             y: OneRoot::rational(fy),
             w: l2,
@@ -193,7 +194,7 @@ pub fn line_circle(a: &Exact, b: &Exact, k: &Exact, c: &Circle) -> CircleX {
                 y: OneRoot::new(fy, -a.clone(), disc),
                 w: l2,
             };
-            CircleX::Two(p_plus, p_minus)
+            CircleIntersection::Two(p_plus, p_minus)
         }
     }
 }
@@ -233,7 +234,7 @@ impl Arc {
     /// Does point `p` (assumed to lie on this arc's circle) fall within the arc's
     /// angular span? Uses orientation predicates about the center — no `atan2`.
     /// Endpoints count as contained.
-    pub fn contains(&self, p: &ArcPoint) -> bool {
+    pub(crate) fn contains(&self, p: &ArcPoint) -> bool {
         let c = self.center_point();
         let s = ArcPoint::from_epoint(&self.start);
         let e = ArcPoint::from_epoint(&self.end);
@@ -263,13 +264,13 @@ impl Arc {
     /// generic sample point satisfies it — otherwise a vertex shared by two arcs
     /// would be double-counted). Robust ray-through-vertex handling for arcs is
     /// deferred to the arc adversarial pass (A2).
-    pub fn ray_winding(&self, px: &Exact, py: &Exact) -> i32 {
+    pub(crate) fn ray_winding(&self, px: &Exact, py: &Exact) -> i32 {
         // Ray line y = py  ⇒  0·x + 1·y − py = 0.
         let crossings = match line_circle(&Exact::zero(), &Exact::one(), &(-py.clone()), &self.circle)
         {
-            CircleX::None | CircleX::Tangent(_) => return 0, // tangent grazes, no crossing
-            CircleX::Two(p, q) => [p, q],
-            CircleX::Same => return 0,
+            CircleIntersection::None | CircleIntersection::Tangent(_) => return 0, // tangent grazes, no crossing
+            CircleIntersection::Two(p, q) => [p, q],
+            CircleIntersection::Same => return 0,
         };
         let mut wn = 0i32;
         for pc in &crossings {
@@ -297,7 +298,7 @@ impl Arc {
 
 /// Which branch of the circle an x-monotone arc piece lies on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Branch {
+pub(crate) enum Branch {
     /// Top of the circle (`y ≥ cy`).
     Upper,
     /// Bottom of the circle (`y ≤ cy`).
@@ -308,7 +309,7 @@ pub enum Branch {
 /// circle. Endpoints are one-root points (they may be the circle's leftmost /
 /// rightmost extrema, which are irrational).
 #[derive(Clone, Debug)]
-pub struct MonoArc {
+pub(crate) struct MonoArc {
     pub circle: Circle,
     pub start: ArcPoint,
     pub end: ArcPoint,
@@ -389,7 +390,7 @@ impl Arc {
 
     /// Split this arc at its x-extrema into x-monotone pieces (0, 1, or 2 splits),
     /// preserving traversal order. Each piece lies entirely on one branch.
-    pub fn x_monotone_pieces(&self) -> Vec<MonoArc> {
+    pub(crate) fn x_monotone_pieces(&self) -> Vec<MonoArc> {
         let c = self.center_point();
         let s = ArcPoint::from_epoint(&self.start);
         let e = ArcPoint::from_epoint(&self.end);
@@ -436,6 +437,7 @@ impl MonoArc {
     /// above, `Less` = below, `Equal` = on. Assumes `p.x` lies within the
     /// piece's x-span. A single one-root sign (via `side_of_circle`), so it never
     /// nests radicals — this is `side_of_arc`, the sweep status comparator.
+    #[allow(dead_code)]
     pub fn side_of_point(&self, p: &ArcPoint) -> Ordering {
         // Above the UPPER branch ⟺ outside the circle; above the LOWER branch ⟺
         // inside the circle.
@@ -460,7 +462,7 @@ impl MonoArc {
     /// **one-root endpoints** (the span test is a cross-extension `compare_x`, not
     /// an angular `contains`) — the evaluator used throughout the arc boolean and
     /// its exact output. Contract: the ray must miss all vertices.
-    pub fn ray_winding(&self, px: &Exact, py: &Exact) -> i32 {
+    pub(crate) fn ray_winding(&self, px: &Exact, py: &Exact) -> i32 {
         // This piece lies on one branch; a ray at `py` can only meet it if `py`
         // is on that branch's side of the center.
         let on_branch = match self.branch {
@@ -472,8 +474,8 @@ impl MonoArc {
         }
         let crossings = match line_circle(&Exact::zero(), &Exact::one(), &(-py.clone()), &self.circle)
         {
-            CircleX::None | CircleX::Tangent(_) | CircleX::Same => return 0,
-            CircleX::Two(a, b) => [a, b],
+            CircleIntersection::None | CircleIntersection::Tangent(_) | CircleIntersection::Same => return 0,
+            CircleIntersection::Two(a, b) => [a, b],
         };
         let (lo, hi) = self.x_range();
         let mut wn = 0i32;
@@ -502,6 +504,7 @@ impl MonoArc {
 }
 
 /// Is arc point `c` (on the line through `p,q`) within the segment `p→q`?
+#[allow(dead_code)]
 fn on_segment_ap(c: &ArcPoint, p: &EPoint, q: &EPoint) -> bool {
     let pa = ArcPoint::from_epoint(p);
     let qa = ArcPoint::from_epoint(q);
@@ -512,15 +515,16 @@ fn on_segment_ap(c: &ArcPoint, p: &EPoint, q: &EPoint) -> bool {
 
 /// Intersect a line segment `p→q` with an arc: the points on both the segment
 /// and the arc's span. `p, q` are affine (`w = 1`).
-pub fn line_arc(p: &EPoint, q: &EPoint, arc: &Arc) -> Vec<ArcPoint> {
+#[allow(dead_code)]
+pub(crate) fn line_arc(p: &EPoint, q: &EPoint, arc: &Arc) -> Vec<ArcPoint> {
     // Line through p,q: A·x + B·y + K = 0 with A = p.y−q.y, B = q.x−p.x.
     let a = &p.y - &q.y;
     let b = &q.x - &p.x;
     let k = -(&(&a * &p.x) + &(&b * &p.y));
     let cands = match line_circle(&a, &b, &k, &arc.circle) {
-        CircleX::None | CircleX::Same => Vec::new(),
-        CircleX::Tangent(pt) => vec![pt],
-        CircleX::Two(p1, p2) => vec![p1, p2],
+        CircleIntersection::None | CircleIntersection::Same => Vec::new(),
+        CircleIntersection::Tangent(pt) => vec![pt],
+        CircleIntersection::Two(p1, p2) => vec![p1, p2],
     };
     cands
         .into_iter()
@@ -530,7 +534,8 @@ pub fn line_arc(p: &EPoint, q: &EPoint, arc: &Arc) -> Vec<ArcPoint> {
 
 /// Intersect two arcs: the circle–circle intersection points that lie within
 /// both arcs' angular spans. (Coincident circles are handled elsewhere.)
-pub fn arc_arc(a0: &Arc, a1: &Arc) -> Vec<ArcPoint> {
+#[allow(dead_code)]
+pub(crate) fn arc_arc(a0: &Arc, a1: &Arc) -> Vec<ArcPoint> {
     let mut out = Vec::new();
     let mut keep = |p: ArcPoint| {
         if a0.contains(&p) && a1.contains(&p) {
@@ -538,9 +543,9 @@ pub fn arc_arc(a0: &Arc, a1: &Arc) -> Vec<ArcPoint> {
         }
     };
     match circle_circle(&a0.circle, &a1.circle) {
-        CircleX::None | CircleX::Same => {}
-        CircleX::Tangent(p) => keep(p),
-        CircleX::Two(p, q) => {
+        CircleIntersection::None | CircleIntersection::Same => {}
+        CircleIntersection::Tangent(p) => keep(p),
+        CircleIntersection::Two(p, q) => {
             keep(p);
             keep(q);
         }
@@ -564,7 +569,7 @@ mod tests {
         // (0,0) r²=1 and (1,0) r²=1 meet at (1/2, ±√3/2).
         let x = circle_circle(&circ(0, 0, 1), &circ(1, 0, 1));
         match x {
-            CircleX::Two(p, q) => {
+            CircleIntersection::Two(p, q) => {
                 // Both points lie exactly on both circles.
                 assert!(p.on_circle(&circ(0, 0, 1)) && p.on_circle(&circ(1, 0, 1)));
                 assert!(q.on_circle(&circ(0, 0, 1)) && q.on_circle(&circ(1, 0, 1)));
@@ -583,7 +588,7 @@ mod tests {
     fn tangent_circles() {
         // (0,0) r²=1 and (2,0) r²=1 touch at (1,0).
         match circle_circle(&circ(0, 0, 1), &circ(2, 0, 1)) {
-            CircleX::Tangent(p) => {
+            CircleIntersection::Tangent(p) => {
                 assert_eq!(p.to_f64(), (1.0, 0.0));
                 assert!(p.on_circle(&circ(0, 0, 1)) && p.on_circle(&circ(2, 0, 1)));
             }
@@ -596,22 +601,22 @@ mod tests {
         // Far apart.
         assert!(matches!(
             circle_circle(&circ(0, 0, 1), &circ(5, 0, 1)),
-            CircleX::None
+            CircleIntersection::None
         ));
         // Concentric, different radii → none.
         assert!(matches!(
             circle_circle(&circ(0, 0, 1), &circ(0, 0, 4)),
-            CircleX::None
+            CircleIntersection::None
         ));
         // Identical.
         assert!(matches!(
             circle_circle(&circ(3, 3, 9), &circ(3, 3, 9)),
-            CircleX::Same
+            CircleIntersection::Same
         ));
         // One inside the other, no touch.
         assert!(matches!(
             circle_circle(&circ(0, 0, 100), &circ(1, 0, 1)),
-            CircleX::None
+            CircleIntersection::None
         ));
     }
 
@@ -620,7 +625,7 @@ mod tests {
         // Horizontal line y = 0 (0·x + 1·y + 0 = 0) through unit circle at origin
         // → (±1, 0).
         match line_circle(&e(0), &e(1), &e(0), &circ(0, 0, 1)) {
-            CircleX::Two(p, q) => {
+            CircleIntersection::Two(p, q) => {
                 assert!(p.on_circle(&circ(0, 0, 1)) && q.on_circle(&circ(0, 0, 1)));
                 let xs = [p.to_f64().0, q.to_f64().0];
                 assert!(xs.iter().any(|&x| (x - 1.0).abs() < 1e-12));
@@ -630,13 +635,13 @@ mod tests {
         }
         // Tangent line y = 1 (0·x + 1·y − 1 = 0) touches unit circle at (0,1).
         match line_circle(&e(0), &e(1), &e(-1), &circ(0, 0, 1)) {
-            CircleX::Tangent(p) => assert_eq!(p.to_f64(), (0.0, 1.0)),
+            CircleIntersection::Tangent(p) => assert_eq!(p.to_f64(), (0.0, 1.0)),
             other => panic!("expected tangent, got {other:?}"),
         }
         // Line y = 2 misses the unit circle.
         assert!(matches!(
             line_circle(&e(0), &e(1), &e(-2), &circ(0, 0, 1)),
-            CircleX::None
+            CircleIntersection::None
         ));
     }
 
@@ -662,7 +667,7 @@ mod tests {
         assert_eq!(outside.side_of_circle(&c), Ordering::Greater);
         // A one-root point: intersection of two circles lies exactly on both
         // (side == Equal) and is strictly inside a larger enclosing circle.
-        if let CircleX::Two(p, _) = circle_circle(&circ(0, 0, 4), &circ(3, 0, 4)) {
+        if let CircleIntersection::Two(p, _) = circle_circle(&circ(0, 0, 4), &circ(3, 0, 4)) {
             assert_eq!(p.side_of_circle(&circ(0, 0, 4)), Ordering::Equal);
             assert_eq!(p.side_of_circle(&circ(0, 0, 100)), Ordering::Less); // inside big circle
         }
@@ -677,7 +682,7 @@ mod tests {
         // Unit circle at origin, upper semicircle: CCW from (1,0) to (-1,0).
         let arc = Arc::from_center(pt(1, 0), pt(-1, 0), e(0), e(0), true);
         // A point on the upper arc, (1/2, √3/2), is contained; the lower one isn't.
-        if let CircleX::Two(p, q) = circle_circle(&circ(0, 0, 1), &circ(1, 0, 1)) {
+        if let CircleIntersection::Two(p, q) = circle_circle(&circ(0, 0, 1), &circ(1, 0, 1)) {
             // One of p,q is upper (y>0), the other lower.
             let (up, lo) = if p.to_f64().1 > 0.0 { (p, q) } else { (q, p) };
             assert!(arc.contains(&up), "upper point on upper semicircle");
@@ -687,7 +692,7 @@ mod tests {
         }
         // The clockwise version is the lower semicircle: containment flips.
         let lower = Arc::from_center(pt(1, 0), pt(-1, 0), e(0), e(0), false);
-        if let CircleX::Two(p, q) = circle_circle(&circ(0, 0, 1), &circ(1, 0, 1)) {
+        if let CircleIntersection::Two(p, q) = circle_circle(&circ(0, 0, 1), &circ(1, 0, 1)) {
             let (up, lo) = if p.to_f64().1 > 0.0 { (p, q) } else { (q, p) };
             assert!(!lower.contains(&up));
             assert!(lower.contains(&lo));
@@ -810,11 +815,11 @@ mod tests {
         // Pair 1: circles (0,0)r²=4 and (3,0)r²=4 → x = 3/2 (rational), y = ±√(...).
         // Pair 2: circles (0,0)r²=1 and (1,0)r²=1 → x = 1/2, y = ±√3/2.
         let p1 = match circle_circle(&circ(0, 0, 4), &circ(3, 0, 4)) {
-            CircleX::Two(a, _) => a,
+            CircleIntersection::Two(a, _) => a,
             _ => panic!(),
         };
         let p2 = match circle_circle(&circ(0, 0, 1), &circ(1, 0, 1)) {
-            CircleX::Two(a, _) => a,
+            CircleIntersection::Two(a, _) => a,
             _ => panic!(),
         };
         // p1.x = 1.5, p2.x = 0.5 → p1 > p2 in x.
@@ -875,7 +880,7 @@ mod tests {
         // the exact on_circle test must still be exact (== 0).
         let c0 = circ(0, 0, 4); // radius 2
         let c1 = circ(3, 0, 4);
-        if let CircleX::Two(p, q) = circle_circle(&c0, &c1) {
+        if let CircleIntersection::Two(p, q) = circle_circle(&c0, &c1) {
             for pt in [&p, &q] {
                 assert!(pt.on_circle(&c0), "exactly on c0");
                 assert!(pt.on_circle(&c1), "exactly on c1");

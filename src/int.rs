@@ -4,107 +4,173 @@
 //! needs the ring operations `+ - ×`, comparison, and sign. There is
 //! deliberately **no division** here (it is never on the correctness path).
 //!
-//! Representation: sign-magnitude with little-endian `u32` limbs. `u32` limbs
-//! with `u64` intermediates make carries trivially correct (a common source of
-//! bignum bugs). Invariants, upheld by [`BigInt::normalize`]:
-//!   * `mag` has no trailing (most-significant) zero limbs.
-//!   * zero is the unique value `{ neg: false, mag: [] }`.
+//! Representation: a two-variant enum with a machine-word fast path.
+//!   * `Small(i128)` — any value that fits a signed 128-bit integer, held inline
+//!     with **no heap allocation**. This is the common case (typical CAD
+//!     coordinates and their products stay well within `i128`).
+//!   * `Big { neg, mag }` — sign-magnitude with little-endian `u32` limbs, for
+//!     the rare values that exceed `i128`. `u32` limbs with `u64` intermediates
+//!     make carries trivially correct (a common source of bignum bugs).
 //!
-//! A fixed-width fast path (`i256`/`i512`) is a future optimization (plan M14);
-//! correctness-first, everything routes through this type today.
+//! **Canonical invariant** (maintained by [`BigInt::from_parts`], the single
+//! normalization point): a value is stored as `Small` **iff** it fits `i128`;
+//! `Big` therefore always has magnitude `> i128::MAX`, with `mag` normalized (no
+//! trailing zero limbs). Equal values thus share one representation, and the
+//! `Small`/`Small` arithmetic and comparison fast paths never touch the heap.
+//! `Ord`/`Eq` compare *by value* regardless of representation, so a stray
+//! non-canonical form could never change a result.
 
 use core::cmp::Ordering;
 use core::ops::{Add, Mul, Neg, Sub};
 
-/// Arbitrary-precision signed integer.
-#[derive(Clone, PartialEq, Eq)]
-pub struct BigInt {
-    /// Sign; always `false` when the magnitude is zero.
-    neg: bool,
-    /// Little-endian magnitude limbs, normalized (no trailing zeros).
-    mag: Vec<u32>,
+/// Arbitrary-precision signed integer (machine-word fast path + bignum fallback).
+#[derive(Clone)]
+pub enum BigInt {
+    /// A value fitting a signed 128-bit integer (no allocation).
+    Small(i128),
+    /// A value exceeding `i128`: sign-magnitude, little-endian `u32` limbs,
+    /// normalized (no trailing zero limbs). Magnitude is always `> i128::MAX`.
+    Big { neg: bool, mag: Vec<u32> },
+}
+
+/// Little-endian `u32` limbs of a `u128` magnitude (empty for zero).
+fn u128_to_limbs(mut m: u128) -> Vec<u32> {
+    let mut out = Vec::new();
+    while m != 0 {
+        out.push((m & 0xFFFF_FFFF) as u32);
+        m >>= 32;
+    }
+    out
+}
+
+/// Magnitude left shift by `k` bits (caller ensures `mag` non-empty, `k > 0`).
+fn shl_mag(mag: &[u32], k: u32) -> Vec<u32> {
+    let limb_shift = (k / 32) as usize;
+    let bit_shift = k % 32;
+    let mut out = vec![0u32; limb_shift];
+    if bit_shift == 0 {
+        out.extend_from_slice(mag);
+    } else {
+        let mut carry: u32 = 0;
+        for &limb in mag {
+            let v = ((limb as u64) << bit_shift) | carry as u64;
+            out.push((v & 0xFFFF_FFFF) as u32);
+            carry = (v >> 32) as u32;
+        }
+        if carry != 0 {
+            out.push(carry);
+        }
+    }
+    out
+}
+
+/// Magnitude logical right shift by `k` bits (drops the low `k` bits).
+fn shr_mag(mag: &[u32], k: u32) -> Vec<u32> {
+    let limb_shift = (k / 32) as usize;
+    let bit_shift = k % 32;
+    if limb_shift >= mag.len() {
+        return Vec::new();
+    }
+    let src = &mag[limb_shift..];
+    let mut out = Vec::with_capacity(src.len());
+    if bit_shift == 0 {
+        out.extend_from_slice(src);
+    } else {
+        for i in 0..src.len() {
+            let lo = src[i] >> bit_shift;
+            let hi = if i + 1 < src.len() { src[i + 1] << (32 - bit_shift) } else { 0 };
+            out.push(lo | hi);
+        }
+    }
+    out
 }
 
 impl BigInt {
     /// The value zero.
     pub fn zero() -> Self {
-        BigInt { neg: false, mag: Vec::new() }
+        BigInt::Small(0)
     }
 
     /// The value one.
     pub fn one() -> Self {
-        BigInt { neg: false, mag: vec![1] }
+        BigInt::Small(1)
     }
 
     /// True iff this is exactly zero.
     pub fn is_zero(&self) -> bool {
-        self.mag.is_empty()
+        matches!(self, BigInt::Small(0))
     }
 
     /// Sign of the value as an ordering against zero (`Less`/`Equal`/`Greater`).
     pub fn sign(&self) -> Ordering {
-        if self.mag.is_empty() {
-            Ordering::Equal
-        } else if self.neg {
-            Ordering::Less
-        } else {
-            Ordering::Greater
+        match self {
+            BigInt::Small(v) => v.cmp(&0),
+            // Big is never zero, so its sign is exactly its stored sign.
+            BigInt::Big { neg, .. } => {
+                if *neg {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                }
+            }
         }
     }
 
     /// Absolute value.
     pub fn abs(&self) -> Self {
-        BigInt { neg: false, mag: self.mag.clone() }
-    }
-
-    /// Build from a `u64` magnitude with an explicit sign.
-    fn from_u64_signed(neg: bool, v: u64) -> Self {
-        let mut mag = Vec::new();
-        let lo = (v & 0xFFFF_FFFF) as u32;
-        let hi = (v >> 32) as u32;
-        if lo != 0 || hi != 0 {
-            mag.push(lo);
+        match self {
+            BigInt::Small(v) => match v.checked_abs() {
+                Some(a) => BigInt::Small(a),
+                // |i128::MIN| = 2^127, one past i128::MAX → Big.
+                None => BigInt::from_parts(false, u128_to_limbs(1u128 << 127)),
+            },
+            BigInt::Big { mag, .. } => BigInt::from_parts(false, mag.clone()),
         }
-        if hi != 0 {
-            if mag.is_empty() {
-                mag.push(0);
-            }
-            mag.push(hi);
-        }
-        let mut b = BigInt { neg: neg && !mag.is_empty(), mag };
-        b.normalize();
-        b
     }
 
     /// Construct from a signed 64-bit integer.
     pub fn from_i64(v: i64) -> Self {
-        let neg = v < 0;
-        let mag = v.unsigned_abs();
-        Self::from_u64_signed(neg, mag)
+        BigInt::Small(v as i128)
     }
 
-    /// Construct from a signed 128-bit integer.
+    /// Construct from a signed 128-bit integer (always fits `Small`).
     pub fn from_i128(v: i128) -> Self {
-        let neg = v < 0;
-        let m = v.unsigned_abs(); // u128
-        let mut mag = Vec::new();
-        let mut x = m;
-        while x != 0 {
-            mag.push((x & 0xFFFF_FFFF) as u32);
-            x >>= 32;
-        }
-        let mut b = BigInt { neg: neg && !mag.is_empty(), mag };
-        b.normalize();
-        b
+        BigInt::Small(v)
     }
 
-    /// Trim trailing zero limbs and canonicalize the sign of zero.
-    fn normalize(&mut self) {
-        while let Some(&0) = self.mag.last() {
-            self.mag.pop();
+    /// Canonicalize `(neg, mag)` into a `BigInt`: trim trailing zero limbs and
+    /// demote to `Small` whenever the value fits `i128`. The single point that
+    /// upholds the canonical invariant.
+    fn from_parts(neg: bool, mut mag: Vec<u32>) -> BigInt {
+        while let Some(&0) = mag.last() {
+            mag.pop();
         }
-        if self.mag.is_empty() {
-            self.neg = false;
+        if mag.is_empty() {
+            return BigInt::Small(0);
+        }
+        if mag.len() <= 4 {
+            let mut m: u128 = 0;
+            for (i, &limb) in mag.iter().enumerate() {
+                m |= (limb as u128) << (32 * i);
+            }
+            if !neg {
+                if m <= i128::MAX as u128 {
+                    return BigInt::Small(m as i128);
+                }
+            } else if m <= (i128::MAX as u128) + 1 {
+                // m == 2^127 → i128::MIN (wrapping); else -(m).
+                return BigInt::Small((m as i128).wrapping_neg());
+            }
+        }
+        BigInt::Big { neg, mag }
+    }
+
+    /// Sign and little-endian magnitude limbs (allocates a small `Vec` for the
+    /// `Small` variant; only reached on the bignum slow path).
+    fn parts(&self) -> (bool, Vec<u32>) {
+        match self {
+            BigInt::Small(v) => (*v < 0, u128_to_limbs(v.unsigned_abs())),
+            BigInt::Big { neg, mag } => (*neg, mag.clone()),
         }
     }
 
@@ -122,7 +188,8 @@ impl BigInt {
         Ordering::Equal
     }
 
-    /// `a + b` on magnitudes (little-endian), returning a normalized magnitude.
+    /// `a + b` on magnitudes (little-endian), returning the (possibly untrimmed)
+    /// magnitude.
     fn add_mag(a: &[u32], b: &[u32]) -> Vec<u32> {
         let n = a.len().max(b.len());
         let mut out = Vec::with_capacity(n + 1);
@@ -193,40 +260,54 @@ impl BigInt {
         out
     }
 
-    /// Reference addition.
-    fn add_ref(&self, other: &BigInt) -> BigInt {
-        let mut r = if self.neg == other.neg {
+    /// Add two sign-magnitude operands.
+    fn add_parts(an: bool, am: &[u32], bn: bool, bm: &[u32]) -> BigInt {
+        if an == bn {
             // Same sign: add magnitudes, keep sign.
-            BigInt { neg: self.neg, mag: Self::add_mag(&self.mag, &other.mag) }
+            BigInt::from_parts(an, Self::add_mag(am, bm))
         } else {
             // Different signs: subtract smaller magnitude from larger.
-            match Self::cmp_mag(&self.mag, &other.mag) {
-                Ordering::Equal => BigInt::zero(),
-                Ordering::Greater => {
-                    BigInt { neg: self.neg, mag: Self::sub_mag(&self.mag, &other.mag) }
-                }
-                Ordering::Less => {
-                    BigInt { neg: other.neg, mag: Self::sub_mag(&other.mag, &self.mag) }
-                }
+            match Self::cmp_mag(am, bm) {
+                Ordering::Equal => BigInt::Small(0),
+                Ordering::Greater => BigInt::from_parts(an, Self::sub_mag(am, bm)),
+                Ordering::Less => BigInt::from_parts(bn, Self::sub_mag(bm, am)),
             }
-        };
-        r.normalize();
-        r
+        }
+    }
+
+    /// Reference addition.
+    fn add_ref(&self, other: &BigInt) -> BigInt {
+        if let (BigInt::Small(a), BigInt::Small(b)) = (self, other) {
+            if let Some(s) = a.checked_add(*b) {
+                return BigInt::Small(s);
+            }
+        }
+        let (an, am) = self.parts();
+        let (bn, bm) = other.parts();
+        Self::add_parts(an, &am, bn, &bm)
     }
 
     /// Reference subtraction (`self - other`).
     fn sub_ref(&self, other: &BigInt) -> BigInt {
-        // a - b == a + (-b)
-        let neg_other = BigInt { neg: !other.neg && !other.mag.is_empty(), mag: other.mag.clone() };
-        self.add_ref(&neg_other)
+        if let (BigInt::Small(a), BigInt::Small(b)) = (self, other) {
+            if let Some(d) = a.checked_sub(*b) {
+                return BigInt::Small(d);
+            }
+        }
+        // a - b == a + (-b); negation is canonical via `from_parts`.
+        self.add_ref(&(-other.clone()))
     }
 
     /// Reference multiplication.
     fn mul_ref(&self, other: &BigInt) -> BigInt {
-        let mag = Self::mul_mag(&self.mag, &other.mag);
-        let mut r = BigInt { neg: (self.neg != other.neg) && !mag.is_empty(), mag };
-        r.normalize();
-        r
+        if let (BigInt::Small(a), BigInt::Small(b)) = (self, other) {
+            if let Some(p) = a.checked_mul(*b) {
+                return BigInt::Small(p);
+            }
+        }
+        let (an, am) = self.parts();
+        let (bn, bm) = other.parts();
+        BigInt::from_parts(an != bn, Self::mul_mag(&am, &bm))
     }
 
     /// Multiply by `2^k` (a left shift of `k` bits). Exact; used to align
@@ -235,36 +316,33 @@ impl BigInt {
         if self.is_zero() || k == 0 {
             return self.clone();
         }
-        let limb_shift = (k / 32) as usize;
-        let bit_shift = k % 32;
-        let mut out = vec![0u32; limb_shift];
-        if bit_shift == 0 {
-            out.extend_from_slice(&self.mag);
-        } else {
-            let mut carry: u32 = 0;
-            for &limb in &self.mag {
-                let v = ((limb as u64) << bit_shift) | carry as u64;
-                out.push((v & 0xFFFF_FFFF) as u32);
-                carry = (v >> 32) as u32;
-            }
-            if carry != 0 {
-                out.push(carry);
+        if let BigInt::Small(v) = self {
+            // `|v| << k` fits i128 (magnitude bit-length ≤ 127) iff k < leading
+            // zeros of the magnitude.
+            if k < v.unsigned_abs().leading_zeros() {
+                return BigInt::Small(v << k);
             }
         }
-        let mut r = BigInt { neg: self.neg, mag: out };
-        r.normalize();
-        r
+        let (neg, mag) = self.parts();
+        BigInt::from_parts(neg, shl_mag(&mag, k))
     }
 
     /// Number of trailing zero bits (twos-adic valuation). Returns `None` for
     /// zero. Used to normalize dyadic values to a canonical mantissa/exponent.
     pub fn trailing_zeros(&self) -> Option<u32> {
-        for (i, &limb) in self.mag.iter().enumerate() {
-            if limb != 0 {
-                return Some(i as u32 * 32 + limb.trailing_zeros());
+        match self {
+            BigInt::Small(0) => None,
+            // Two's-complement trailing zeros equal the magnitude's trailing zeros.
+            BigInt::Small(v) => Some(v.trailing_zeros()),
+            BigInt::Big { mag, .. } => {
+                for (i, &limb) in mag.iter().enumerate() {
+                    if limb != 0 {
+                        return Some(i as u32 * 32 + limb.trailing_zeros());
+                    }
+                }
+                None
             }
         }
-        None
     }
 
     /// Divide by `2^k`, requiring that the low `k` bits are all zero (exact).
@@ -273,36 +351,23 @@ impl BigInt {
             return self.clone();
         }
         debug_assert!(self.trailing_zeros().is_none_or(|t| t >= k));
-        let limb_shift = (k / 32) as usize;
-        let bit_shift = k % 32;
-        if limb_shift >= self.mag.len() {
-            return BigInt::zero();
+        if let BigInt::Small(v) = self {
+            // Low k bits zero ⇒ arithmetic shift is exact division; k ≤ tz < 128.
+            return BigInt::Small(v >> k);
         }
-        let src = &self.mag[limb_shift..];
-        let mut out = Vec::with_capacity(src.len());
-        if bit_shift == 0 {
-            out.extend_from_slice(src);
-        } else {
-            for i in 0..src.len() {
-                let lo = src[i] >> bit_shift;
-                let hi = if i + 1 < src.len() {
-                    src[i + 1] << (32 - bit_shift)
-                } else {
-                    0
-                };
-                out.push(lo | hi);
-            }
-        }
-        let mut r = BigInt { neg: self.neg, mag: out };
-        r.normalize();
-        r
+        let (neg, mag) = self.parts();
+        BigInt::from_parts(neg, shr_mag(&mag, k))
     }
 
     /// Number of significant bits (0 for zero).
     pub fn bit_length(&self) -> u64 {
-        match self.mag.last() {
-            None => 0,
-            Some(&top) => (self.mag.len() as u64 - 1) * 32 + (32 - top.leading_zeros() as u64),
+        match self {
+            BigInt::Small(0) => 0,
+            BigInt::Small(v) => 128 - v.unsigned_abs().leading_zeros() as u64,
+            BigInt::Big { mag, .. } => match mag.last() {
+                None => 0,
+                Some(&top) => (mag.len() as u64 - 1) * 32 + (32 - top.leading_zeros() as u64),
+            },
         }
     }
 
@@ -313,29 +378,12 @@ impl BigInt {
         if self.is_zero() || k == 0 {
             return self.clone();
         }
-        let limb_shift = (k / 32) as usize;
-        let bit_shift = k % 32;
-        if limb_shift >= self.mag.len() {
-            return BigInt::zero();
+        if let BigInt::Small(v) = self {
+            // v ≥ 0 here.
+            return BigInt::Small(if k >= 128 { 0 } else { v >> k });
         }
-        let src = &self.mag[limb_shift..];
-        let mut out = Vec::with_capacity(src.len());
-        if bit_shift == 0 {
-            out.extend_from_slice(src);
-        } else {
-            for i in 0..src.len() {
-                let lo = src[i] >> bit_shift;
-                let hi = if i + 1 < src.len() {
-                    src[i + 1] << (32 - bit_shift)
-                } else {
-                    0
-                };
-                out.push(lo | hi);
-            }
-        }
-        let mut r = BigInt { neg: false, mag: out };
-        r.normalize();
-        r
+        let (_neg, mag) = self.parts();
+        BigInt::from_parts(false, shr_mag(&mag, k))
     }
 
     /// Floor integer square root: the largest `r ≥ 0` with `r² ≤ self`.
@@ -366,35 +414,49 @@ impl BigInt {
 
     /// Lossy conversion to `f64`, for interval-filter bridging and debugging.
     pub fn to_f64(&self) -> f64 {
-        // Accumulate from most-significant limb; fine for filter/hint purposes.
-        let mut acc = 0.0f64;
-        for &limb in self.mag.iter().rev() {
-            acc = acc * 4_294_967_296.0 + limb as f64;
-        }
-        if self.neg {
-            -acc
-        } else {
-            acc
+        match self {
+            BigInt::Small(v) => *v as f64,
+            BigInt::Big { neg, mag } => {
+                // Accumulate from most-significant limb; fine for filter/hint purposes.
+                let mut acc = 0.0f64;
+                for &limb in mag.iter().rev() {
+                    acc = acc * 4_294_967_296.0 + limb as f64;
+                }
+                if *neg {
+                    -acc
+                } else {
+                    acc
+                }
+            }
         }
     }
 }
 
 impl core::fmt::Debug for BigInt {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        if self.is_zero() {
-            return write!(f, "0x0");
-        }
-        write!(f, "{}0x", if self.neg { "-" } else { "" })?;
-        for (i, limb) in self.mag.iter().rev().enumerate() {
-            if i == 0 {
-                write!(f, "{:x}", limb)?;
-            } else {
-                write!(f, "{:08x}", limb)?;
+        match self {
+            BigInt::Small(v) => write!(f, "{}", v),
+            BigInt::Big { neg, mag } => {
+                write!(f, "{}0x", if *neg { "-" } else { "" })?;
+                for (i, limb) in mag.iter().rev().enumerate() {
+                    if i == 0 {
+                        write!(f, "{:x}", limb)?;
+                    } else {
+                        write!(f, "{:08x}", limb)?;
+                    }
+                }
+                Ok(())
             }
         }
-        Ok(())
     }
 }
+
+impl PartialEq for BigInt {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+impl Eq for BigInt {}
 
 impl PartialOrd for BigInt {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
@@ -403,10 +465,16 @@ impl PartialOrd for BigInt {
 }
 
 impl Ord for BigInt {
+    /// Total order by value (independent of representation).
     fn cmp(&self, other: &Self) -> Ordering {
+        if let (BigInt::Small(a), BigInt::Small(b)) = (self, other) {
+            return a.cmp(b);
+        }
         match (self.sign(), other.sign()) {
-            (Ordering::Less, Ordering::Less) => Self::cmp_mag(&other.mag, &self.mag),
-            (Ordering::Greater, Ordering::Greater) => Self::cmp_mag(&self.mag, &other.mag),
+            (Ordering::Less, Ordering::Less) => Self::cmp_mag(&other.parts().1, &self.parts().1),
+            (Ordering::Greater, Ordering::Greater) => {
+                Self::cmp_mag(&self.parts().1, &other.parts().1)
+            }
             (a, b) => a.cmp(&b),
         }
     }
@@ -414,11 +482,16 @@ impl Ord for BigInt {
 
 impl Neg for BigInt {
     type Output = BigInt;
-    fn neg(mut self) -> BigInt {
-        if !self.mag.is_empty() {
-            self.neg = !self.neg;
+    fn neg(self) -> BigInt {
+        match self {
+            BigInt::Small(v) => match v.checked_neg() {
+                Some(n) => BigInt::Small(n),
+                // -i128::MIN = 2^127, one past i128::MAX → Big.
+                None => BigInt::from_parts(false, u128_to_limbs(1u128 << 127)),
+            },
+            // Flip sign through from_parts so the 2^127 boundary demotes correctly.
+            BigInt::Big { neg, mag } => BigInt::from_parts(!neg, mag),
         }
-        self
     }
 }
 
@@ -529,6 +602,52 @@ mod tests {
     }
 
     #[test]
+    fn small_big_boundary() {
+        // Straddle i128::MAX / i128::MIN so the Small↔Big promotion is exercised
+        // in both directions, and the canonical invariant is upheld.
+        let max = bi(i128::MAX);
+        let min = bi(i128::MIN);
+        assert!(matches!(max, BigInt::Small(_)));
+        assert!(matches!(min, BigInt::Small(_)));
+
+        // MAX + 1 = 2^127, one past i128 → Big, and greater than MAX.
+        let over = &max + &BigInt::one();
+        assert!(matches!(over, BigInt::Big { .. }));
+        assert_eq!(over.sign(), Ordering::Greater);
+        assert_eq!(over.cmp(&max), Ordering::Greater);
+        // (MAX + 1) − 1 demotes back to Small and equals MAX.
+        let back = &over - &BigInt::one();
+        assert!(matches!(back, BigInt::Small(_)));
+        assert_eq!(back, max);
+
+        // MIN − 1 < MIN, and round-trips.
+        let under = &min - &BigInt::one();
+        assert!(matches!(under, BigInt::Big { .. }));
+        assert_eq!(under.cmp(&min), Ordering::Less);
+        assert_eq!(&under + &BigInt::one(), min);
+
+        // −MIN = 2^127 = MAX + 1; abs(MIN) too.
+        assert_eq!(-bi(i128::MIN), over);
+        assert_eq!(bi(i128::MIN).abs(), over);
+
+        // 2·MAX (Big) round-trips; equals MAX+MAX and MAX<<1.
+        let two_max = &max + &max;
+        assert!(matches!(two_max, BigInt::Big { .. }));
+        assert_eq!(&two_max - &max, max);
+        assert_eq!(&max * &bi(2), two_max);
+        assert_eq!(max.shl_bits(1), two_max);
+
+        // Multiplication crossing the boundary: 2^64 · 2^64 = 2^128 (Big) > MAX.
+        let p64 = bi(1i128 << 64);
+        assert!(matches!(p64, BigInt::Small(_)));
+        let p128 = &p64 * &p64;
+        assert!(matches!(p128, BigInt::Big { .. }));
+        assert_eq!(p128.cmp(&max), Ordering::Greater);
+        // 2^128 − 2^127 = 2^127 = over.
+        assert_eq!(&p128 - &over, over);
+    }
+
+    #[test]
     fn products_exceed_i128_range() {
         // (2^100) * (2^100) = 2^200 — well beyond i128. Check via associativity
         // and self-consistency rather than a native reference.
@@ -585,6 +704,22 @@ mod tests {
             let k = (rng.next_u64() % 40) as u32;
             assert_eq!(v.shl_bits(k).shr_bits_exact(k), v);
         }
+    }
+
+    #[test]
+    fn large_shifts_cross_i128() {
+        // Shifts that push a Small value beyond i128 and back.
+        let one = bi(1);
+        let two_pow_130 = one.shl_bits(130);
+        assert!(matches!(two_pow_130, BigInt::Big { .. }));
+        assert_eq!(two_pow_130.trailing_zeros(), Some(130));
+        assert_eq!(two_pow_130.bit_length(), 131);
+        assert_eq!(two_pow_130.shr_bits_exact(130), one);
+        assert_eq!(two_pow_130.shr_floor(130), one);
+        // A negative Small shifted past the boundary keeps its sign.
+        let neg = bi(-5).shl_bits(200);
+        assert_eq!(neg.sign(), Ordering::Less);
+        assert_eq!(neg.shr_bits_exact(200), bi(-5));
     }
 
     #[test]

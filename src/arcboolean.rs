@@ -5,14 +5,14 @@
 //! Stage 3 (classification — rational side-points + winding + interior-on-left
 //! orientation), and Stage 4 (mutual-intersection splitting + co-circular
 //! overlap → `classify_split`, the general classification front end). What
-//! remains is reconnection into an exact `XRegion` (Stage 5+).
+//! remains is reconnection into an exact `ExactArcRegion` (Stage 5+).
 //!
 //! Discipline (keeps everything single-radical): atomic arcs are x-monotone
 //! pieces on **rational** circles; straight atoms retain their **rational**
 //! supporting line; membership is decided at rational points via monotone
 //! x-range winding (`compare_x`), never angular containment on one-root endpoints.
 
-use crate::arc::{circle_circle, line_circle, ArcPoint, Branch, Circle, CircleX, MonoArc};
+use crate::arc::{circle_circle, line_circle, ArcPoint, Branch, Circle, CircleIntersection, MonoArc};
 use crate::arcregion::{ArcRegion, Edge};
 use crate::boolean::Op;
 use crate::exact::Exact;
@@ -23,7 +23,7 @@ use core::cmp::Ordering;
 /// A rational supporting line `A·x + B·y + K = 0`, retained on straight atoms so
 /// intersections use the exact line even after endpoints become one-root.
 #[derive(Clone, Debug)]
-pub struct Line {
+pub(crate) struct Line {
     pub a: Exact,
     pub b: Exact,
     pub k: Exact,
@@ -42,7 +42,7 @@ impl Line {
 /// A directed atomic arrangement piece: a straight segment (with its rational
 /// line support) or an x-monotone arc piece. Endpoints may be one-root.
 #[derive(Clone, Debug)]
-pub enum Atom {
+pub(crate) enum Atom {
     Seg { line: Line, p: ArcPoint, q: ArcPoint },
     Mono(MonoArc),
 }
@@ -90,18 +90,19 @@ fn seg_ray_winding(line: &Line, p: &ArcPoint, q: &ArcPoint, px: &Exact, py: &Exa
 }
 
 /// Total winding number of a set of atoms at a rational query point.
-pub fn atoms_winding(atoms: &[Atom], px: &Exact, py: &Exact) -> i32 {
+pub(crate) fn atoms_winding(atoms: &[Atom], px: &Exact, py: &Exact) -> i32 {
     atoms.iter().map(|a| a.ray_winding(px, py)).sum()
 }
 
 /// Non-zero-winding membership of an atom set.
-pub fn atoms_contains(atoms: &[Atom], px: &Exact, py: &Exact) -> bool {
+#[allow(dead_code)]
+pub(crate) fn atoms_contains(atoms: &[Atom], px: &Exact, py: &Exact) -> bool {
     atoms_winding(atoms, px, py) != 0
 }
 
 /// Extract the directed atoms of a region: straight edges → `Seg` (with rational
 /// line), arcs → x-monotone `Mono` pieces (splitting at irrational extrema).
-pub fn extract_atoms(r: &ArcRegion) -> Vec<Atom> {
+pub(crate) fn extract_atoms(r: &ArcRegion) -> Vec<Atom> {
     let mut atoms = Vec::new();
     for contour in &r.contours {
         for edge in contour {
@@ -151,7 +152,7 @@ fn same_geometry(a: &Atom, b: &Atom) -> bool {
 /// Remove coincident atoms, keeping one representative of each geometric piece.
 /// (Full boolean dedup also folds owners/transitions; here it just collapses a
 /// doubly-listed boundary — the Stage 2 concern.)
-pub fn dedup_atoms(atoms: Vec<Atom>) -> Vec<Atom> {
+pub(crate) fn dedup_atoms(atoms: Vec<Atom>) -> Vec<Atom> {
     let mut out: Vec<Atom> = Vec::new();
     for a in atoms {
         if !out.iter().any(|b| same_geometry(&a, b)) {
@@ -234,14 +235,14 @@ fn atom_y_at(a: &Atom, xr: &Exact) -> Option<ArcPoint> {
             Some(mk_rational_point(x_num, y_num, line.b.clone()))
         }
         Atom::Mono(m) => match line_circle(&Exact::one(), &Exact::zero(), &(-xr.clone()), &m.circle) {
-            CircleX::Two(p, q) => [p, q].into_iter().find(|pc| {
+            CircleIntersection::Two(p, q) => [p, q].into_iter().find(|pc| {
                 let above_center = pc.y.sub(&OneRoot::rational(&m.circle.cy * &pc.w)).sign();
                 match m.branch {
                     Branch::Upper => above_center == Ordering::Greater,
                     Branch::Lower => above_center == Ordering::Less,
                 }
             }),
-            CircleX::Tangent(pc) => Some(pc), // xr at an extremum
+            CircleIntersection::Tangent(pc) => Some(pc), // xr at an extremum
             _ => None,
         },
     }
@@ -528,10 +529,10 @@ fn line_line_cross(l1: &Line, l2: &Line) -> Option<ArcPoint> {
     Some(mk_rational_point(x, y, w))
 }
 
-fn circle_x_pts(cx: CircleX) -> Vec<ArcPoint> {
+fn circle_x_pts(cx: CircleIntersection) -> Vec<ArcPoint> {
     match cx {
-        CircleX::Two(p, q) => vec![p, q],
-        CircleX::Tangent(p) => vec![p],
+        CircleIntersection::Two(p, q) => vec![p, q],
+        CircleIntersection::Tangent(p) => vec![p],
         _ => Vec::new(),
     }
 }
@@ -597,7 +598,7 @@ fn split_atom(a: &Atom, cuts: &[ArcPoint]) -> Vec<Atom> {
 /// Full classification with mutual-intersection splitting: the general boolean
 /// front end (up to reconnection). Returns the selected atoms oriented
 /// interior-on-left. Assumes vertical straight edges are absent (Stage 5).
-pub fn classify_split(a: &ArcRegion, b: &ArcRegion, op: Op) -> Vec<Atom> {
+pub(crate) fn classify_split(a: &ArcRegion, b: &ArcRegion, op: Op) -> Vec<Atom> {
     let a_atoms = extract_atoms(a);
     let b_atoms = extract_atoms(b);
 
@@ -644,7 +645,7 @@ fn atom_endpoints(a: &Atom) -> (ArcPoint, ArcPoint) {
 /// (each vertex has one incoming and one outgoing selected edge); high-degree
 /// pinches use the first unused continuation for now (angular ordering is a later
 /// refinement).
-pub fn reconnect(edges: &[Atom]) -> Vec<Vec<Atom>> {
+pub(crate) fn reconnect(edges: &[Atom]) -> Vec<Vec<Atom>> {
     // Deduplicate vertices exactly.
     let mut verts: Vec<ArcPoint> = Vec::new();
     let mut vid = |p: &ArcPoint| -> usize {
@@ -695,18 +696,34 @@ pub fn reconnect(edges: &[Atom]) -> Vec<Vec<Atom>> {
 }
 
 /// Compute a boolean and return the result as oriented contours of atoms.
-pub fn boolean_contours(a: &ArcRegion, b: &ArcRegion, op: Op) -> Vec<Vec<Atom>> {
+pub(crate) fn boolean_contours(a: &ArcRegion, b: &ArcRegion, op: Op) -> Vec<Vec<Atom>> {
     reconnect(&classify_split(a, b, op))
 }
 
 /// The exact result of a boolean: oriented contours of atoms (rational circles /
 /// lines, one-root endpoints). Queryable exactly at rational points.
 #[derive(Clone, Debug, Default)]
-pub struct XRegion {
-    pub contours: Vec<Vec<Atom>>,
+pub struct ExactArcRegion {
+    pub(crate) contours: Vec<Vec<Atom>>,
 }
 
-impl XRegion {
+impl ExactArcRegion {
+    /// True when the result has no contours (e.g. `A − A`, or a disjoint `A ∩ B`).
+    pub fn is_empty(&self) -> bool {
+        self.contours.is_empty()
+    }
+
+    /// Number of oriented boundary contours in the result.
+    pub fn num_contours(&self) -> usize {
+        self.contours.len()
+    }
+
+    /// Exact non-zero-winding membership at a rational query point (ergonomic
+    /// form taking coordinates by value).
+    pub fn contains(&self, x: impl Into<Exact>, y: impl Into<Exact>) -> bool {
+        self.contains_point(&x.into(), &y.into())
+    }
+
     /// Exact non-zero-winding membership at a rational query point.
     pub fn contains_point(&self, px: &Exact, py: &Exact) -> bool {
         let wn: i32 = self
@@ -755,15 +772,16 @@ impl XRegion {
 }
 
 /// Compute an exact boolean of two arc regions.
-pub fn boolean(a: &ArcRegion, b: &ArcRegion, op: Op) -> XRegion {
-    XRegion { contours: boolean_contours(a, b, op) }
+pub fn boolean(a: &ArcRegion, b: &ArcRegion, op: Op) -> ExactArcRegion {
+    ExactArcRegion { contours: boolean_contours(a, b, op) }
 }
 
 /// Classify two operands with NO mutual edge intersections (trivial ops:
 /// `A ∪ ∅`, `A − ∅`, `A ∩ F` with F strictly enclosing A, …). Returns the
 /// selected atoms oriented interior-on-left. Full mutual-intersection splitting
 /// arrives in Stage 4.
-pub fn classify_no_split(a: &ArcRegion, b: &ArcRegion, op: Op) -> Vec<Atom> {
+#[allow(dead_code)]
+pub(crate) fn classify_no_split(a: &ArcRegion, b: &ArcRegion, op: Op) -> Vec<Atom> {
     let a_atoms = extract_atoms(a);
     let b_atoms = extract_atoms(b);
     let mut all = a_atoms.clone();
@@ -813,15 +831,15 @@ mod tests {
     #[test]
     fn atoms_reproduce_disk_membership() {
         let mut r = ArcRegion::new();
-        r.push_circle(&ex(0, 1), &ex(0, 1), &ex(2, 1), true);
+        r.push_disk(ex(0, 1), ex(0, 1), ex(2, 1), true);
         check_matches(&r, -6, 6);
     }
 
     #[test]
     fn atoms_reproduce_annulus_membership() {
         let mut r = ArcRegion::new();
-        r.push_circle(&ex(0, 1), &ex(0, 1), &ex(3, 1), true);
-        r.push_circle(&ex(0, 1), &ex(0, 1), &ex(1, 1), false);
+        r.push_disk(ex(0, 1), ex(0, 1), ex(3, 1), true);
+        r.push_disk(ex(0, 1), ex(0, 1), ex(1, 1), false);
         check_matches(&r, -8, 8);
     }
 
@@ -875,7 +893,7 @@ mod tests {
 
     fn disk(cx: i64, cy: i64, r: i64) -> ArcRegion {
         let mut a = ArcRegion::new();
-        a.push_circle(&ex(cx, 1), &ex(cy, 1), &ex(r, 1), true);
+        a.push_disk(ex(cx, 1), ex(cy, 1), ex(r, 1), true);
         a
     }
 
@@ -1072,7 +1090,7 @@ mod tests {
     fn xregion_api_and_lossy_export() {
         let a = disk(0, 0, 3);
         let b = disk(3, 0, 3);
-        // Exact XRegion membership matches op at generic rational points.
+        // Exact ExactArcRegion membership matches op at generic rational points.
         for op in [Op::Union, Op::Intersection, Op::Difference, Op::Xor] {
             let r = boolean(&a, &b, op);
             for gx in -12..18 {
@@ -1080,7 +1098,7 @@ mod tests {
                     let px = ex(gx * 2 + 1, 8);
                     let py = ex(gy * 2 + 1, 8);
                     let want = op_f(op, a.contains_point(&px, &py), b.contains_point(&px, &py));
-                    assert_eq!(r.contains_point(&px, &py), want, "exact XRegion op {op:?}");
+                    assert_eq!(r.contains_point(&px, &py), want, "exact ExactArcRegion op {op:?}");
                 }
             }
         }
@@ -1100,15 +1118,15 @@ mod tests {
     fn dedup_collapses_doubly_listed_boundary() {
         // A disk listed twice → dedup halves the atom count.
         let mut r = ArcRegion::new();
-        r.push_circle(&ex(0, 1), &ex(0, 1), &ex(2, 1), true);
-        r.push_circle(&ex(0, 1), &ex(0, 1), &ex(2, 1), true); // identical contour
+        r.push_disk(ex(0, 1), ex(0, 1), ex(2, 1), true);
+        r.push_disk(ex(0, 1), ex(0, 1), ex(2, 1), true); // identical contour
         let atoms = extract_atoms(&r);
         let n = atoms.len();
         let deduped = dedup_atoms(atoms);
         assert_eq!(deduped.len() * 2, n, "duplicates collapse");
         // And the deduped single copy still matches a single disk's membership.
         let mut single = ArcRegion::new();
-        single.push_circle(&ex(0, 1), &ex(0, 1), &ex(2, 1), true);
+        single.push_disk(ex(0, 1), ex(0, 1), ex(2, 1), true);
         for gy in [1i64, 3, -3, 5] {
             let py = ex(gy, 4);
             assert_eq!(

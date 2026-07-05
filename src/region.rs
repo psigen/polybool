@@ -82,6 +82,27 @@ impl<T: Scalar> Region<T> {
         Region { contours: vec![Contour::polygon(vertices)] }
     }
 
+    /// Axis-aligned rectangle with lower-left corner `(x, y)` and size `w × h`
+    /// (CCW-oriented, i.e. solid). The `T: Add` bound is required only here, so
+    /// the region type itself stays fully generic; `f64` and `i64` both satisfy
+    /// it.
+    pub fn rectangle(x: T, y: T, w: T, h: T) -> Self
+    where
+        T: core::ops::Add<Output = T>,
+    {
+        let x1 = x.clone() + w;
+        let y1 = y.clone() + h;
+        Region::polygon(vec![[x.clone(), y.clone()], [x1.clone(), y.clone()], [x1, y1.clone()], [x, y1]])
+    }
+
+    /// Axis-aligned square with lower-left corner `(x, y)` and side `s` (CCW).
+    pub fn square(x: T, y: T, s: T) -> Self
+    where
+        T: core::ops::Add<Output = T>,
+    {
+        Region::rectangle(x, y, s.clone(), s)
+    }
+
     /// Add a contour.
     pub fn push(&mut self, c: Contour<T>) {
         self.contours.push(c);
@@ -98,8 +119,15 @@ impl<T: Scalar> Region<T> {
         acc
     }
 
-    /// Enclosed area as `f64` (lossy convenience; `signed_area_2x` is exact).
-    pub fn area_f64(&self) -> f64 {
+    /// Enclosed area as `f64` — the unsigned magnitude (lossy convenience;
+    /// `signed_area_2x` is the exact primitive).
+    pub fn area(&self) -> f64 {
+        self.signed_area().abs()
+    }
+
+    /// Signed enclosed area as `f64` (negative for a net-CW region; lossy —
+    /// `signed_area_2x` is the exact primitive).
+    pub fn signed_area(&self) -> f64 {
         self.signed_area_2x().to_f64() * 0.5
     }
 
@@ -135,13 +163,21 @@ impl<T: Scalar> Region<T> {
         crate::boolean::boolean(self, other, crate::boolean::Op::Xor)
     }
 
+    /// Exact point-in-region test by the non-zero winding rule (ergonomic form
+    /// taking coordinates by value).
+    pub fn contains(&self, x: T, y: T) -> bool {
+        self.contains_point(&x, &y)
+    }
+
     /// Exact point-in-region test by the non-zero winding rule (line-only).
     ///
     /// Uses the half-open crossing convention, so it is consistent for query
     /// points not lying exactly on a boundary edge (the case the membership
     /// oracle relies on). Points exactly on the boundary get a
     /// convention-dependent answer.
-    pub fn contains_point(&self, x: &T, y: &T) -> bool {
+    ///
+    /// Internal by-reference form behind the public [`contains`](Region::contains).
+    pub(crate) fn contains_point(&self, x: &T, y: &T) -> bool {
         let p = Point::new(x.clone(), y.clone());
         let mut wn: i32 = 0;
         for c in &self.contours {
@@ -250,7 +286,7 @@ mod tests {
     fn area_and_orientation() {
         let ccw = Contour::polygon(sq(0.0, 0.0, 2.0));
         assert_eq!(ccw.orientation(), Orientation::Ccw);
-        assert_eq!(Region { contours: vec![ccw] }.area_f64(), 4.0);
+        assert_eq!(Region { contours: vec![ccw] }.area(), 4.0);
 
         // Reversed → CW, negative signed area.
         let mut v = sq(0.0, 0.0, 2.0);
@@ -281,7 +317,7 @@ mod tests {
         assert!(!r.contains_point(&5.0, &5.0), "in hole → outside");
         assert!(!r.contains_point(&20.0, &5.0), "far outside");
         // Area = 100 - 16 = 84.
-        assert_eq!(r.area_f64(), 84.0);
+        assert_eq!(r.area(), 84.0);
     }
 
     #[test]

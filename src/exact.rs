@@ -122,9 +122,17 @@ impl Exact {
     }
 
     fn mul_ref(&self, other: &Exact) -> Exact {
-        Exact {
-            mantissa: &self.mantissa * &other.mantissa,
-            exp: self.exp + other.exp,
+        let mantissa = &self.mantissa * &other.mantissa;
+        let exp = self.exp + other.exp;
+        // Opportunistically strip a large run of trailing zero bits (value-
+        // preserving: `m·2^e == (m >> tz)·2^(e+tz)` when the low `tz` bits are
+        // zero). This keeps mantissas — and hence every downstream product —
+        // smaller, and synergizes with the small-integer `BigInt` fast path by
+        // pulling products back under `i128`. Gated on a worthwhile run so tight
+        // mantissas aren't churned.
+        match mantissa.trailing_zeros() {
+            Some(tz) if tz >= 32 => Exact { mantissa: mantissa.shr_bits_exact(tz), exp: exp + tz as i32 },
+            _ => Exact { mantissa, exp },
         }
     }
 
@@ -192,6 +200,22 @@ fn libm_ldexp(mut x: f64, mut e: i32) -> f64 {
         e += 62;
     }
     x * 2f64.powi(e)
+}
+
+impl From<i64> for Exact {
+    fn from(v: i64) -> Self {
+        Exact::from_i64(v)
+    }
+}
+impl From<i32> for Exact {
+    fn from(v: i32) -> Self {
+        Exact::from_i64(v as i64)
+    }
+}
+impl From<f64> for Exact {
+    fn from(v: f64) -> Self {
+        Exact::from_f64(v)
+    }
 }
 
 impl Neg for Exact {
