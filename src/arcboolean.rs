@@ -699,6 +699,66 @@ pub fn boolean_contours(a: &ArcRegion, b: &ArcRegion, op: Op) -> Vec<Vec<Atom>> 
     reconnect(&classify_split(a, b, op))
 }
 
+/// The exact result of a boolean: oriented contours of atoms (rational circles /
+/// lines, one-root endpoints). Queryable exactly at rational points.
+#[derive(Clone, Debug, Default)]
+pub struct XRegion {
+    pub contours: Vec<Vec<Atom>>,
+}
+
+impl XRegion {
+    /// Exact non-zero-winding membership at a rational query point.
+    pub fn contains_point(&self, px: &Exact, py: &Exact) -> bool {
+        let wn: i32 = self
+            .contours
+            .iter()
+            .flat_map(|c| c.iter())
+            .map(|a| a.ray_winding(px, py))
+            .sum();
+        wn != 0
+    }
+
+    /// Lossy `ArcRegion` (f64-rounded endpoints; arcs keep their exact rational
+    /// circle). For interop/rendering — does not round-trip exactly.
+    pub fn to_arcregion(&self) -> ArcRegion {
+        let f = |v: f64| Exact::from_f64(v);
+        let contours = self
+            .contours
+            .iter()
+            .map(|c| {
+                c.iter()
+                    .map(|a| match a {
+                        Atom::Seg { p, q, .. } => {
+                            let (px, py) = p.to_f64();
+                            let (qx, qy) = q.to_f64();
+                            Edge::Line {
+                                p: EPoint::affine(f(px), f(py)),
+                                q: EPoint::affine(f(qx), f(qy)),
+                            }
+                        }
+                        Atom::Mono(m) => {
+                            let (sx, sy) = m.start.to_f64();
+                            let (ex, ey) = m.end.to_f64();
+                            Edge::Arc(crate::arc::Arc {
+                                circle: m.circle.clone(),
+                                start: EPoint::affine(f(sx), f(sy)),
+                                end: EPoint::affine(f(ex), f(ey)),
+                                ccw: m.ccw,
+                            })
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        ArcRegion { contours }
+    }
+}
+
+/// Compute an exact boolean of two arc regions.
+pub fn boolean(a: &ArcRegion, b: &ArcRegion, op: Op) -> XRegion {
+    XRegion { contours: boolean_contours(a, b, op) }
+}
+
 /// Classify two operands with NO mutual edge intersections (trivial ops:
 /// `A ∪ ∅`, `A − ∅`, `A ∩ F` with F strictly enclosing A, …). Returns the
 /// selected atoms oriented interior-on-left. Full mutual-intersection splitting
@@ -1006,6 +1066,34 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn xregion_api_and_lossy_export() {
+        let a = disk(0, 0, 3);
+        let b = disk(3, 0, 3);
+        // Exact XRegion membership matches op at generic rational points.
+        for op in [Op::Union, Op::Intersection, Op::Difference, Op::Xor] {
+            let r = boolean(&a, &b, op);
+            for gx in -12..18 {
+                for gy in -12..12 {
+                    let px = ex(gx * 2 + 1, 8);
+                    let py = ex(gy * 2 + 1, 8);
+                    let want = op_f(op, a.contains_point(&px, &py), b.contains_point(&px, &py));
+                    assert_eq!(r.contains_point(&px, &py), want, "exact XRegion op {op:?}");
+                }
+            }
+        }
+        // Lossy f64 export agrees at points well away from the boundary.
+        let u = boolean(&a, &b, Op::Union).to_arcregion();
+        for (px, py, inside) in [
+            (ex(0, 1), ex(1, 1), true),    // (0,1) inside A
+            (ex(3, 1), ex(1, 1), true),    // (3,1) inside B
+            (ex(-5, 1), ex(0, 1), false),  // far left, outside
+            (ex(8, 1), ex(0, 1), false),   // far right, outside
+        ] {
+            assert_eq!(u.contains_point(&px, &py), inside, "lossy at ({px:?},{py:?})");
+        }
     }
 
     #[test]
