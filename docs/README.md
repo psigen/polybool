@@ -46,6 +46,16 @@ Built incrementally against the milestone plan. Currently complete:
 All of the above with **zero dependencies** and clippy-clean under `-D warnings`.
 82 tests passing.
 
-**In progress:** the arc *boolean* assembly — threading the arc primitives
-through split → classify → reconnect (preserving arcs). All primitives are done;
-the sweep-based labeling is the remaining integration.
+- **Arc boolean (Stages 1–6)** — `arcboolean::boolean(a, b, op) -> XRegion`:
+  extract → x-monotone split → intersect (line/arc/circle) → classify by exact
+  winding at rational side-points → orient interior-on-left → reconnect into
+  oriented contours. Exact and square-root-free. Validated by the membership
+  oracle on overlapping/nested/disjoint/co-circular disks for all four ops, and
+  by a random disk-pair fuzz. `XRegion` offers exact `contains_point` and a lossy
+  f64 export. See [internals/arc-geometry.md](internals/arc-geometry.md).
+
+**In progress / known limitations:** vertical straight edges (so mixed operands
+with axis-aligned rectangles) and the public bulge→circle ingest are not yet
+wired; degree>2 pinch vertices reconnect by first-unused continuation (exact
+angular ordering for guaranteed-simple contours is a hardening item); exact
+chaining and the independent CGAL/flatten-sandwich gates are pending.

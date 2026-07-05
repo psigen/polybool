@@ -79,8 +79,15 @@ next builds on it. **Complete and tested (zero dependencies, clippy-clean):**
   rejection, and collinear-overlap handling. Validated by a membership oracle
   (~1M point checks over 400 random pairs) and exact area identities.
 
-**In progress:** circular-arc support (one-root numbers, arc predicates). See
-[docs/README.md](docs/README.md) for the per-milestone breakdown.
+- **Exact circular-arc booleans** — `arcboolean::boolean(a, b, op)` computes
+  union/intersection/difference/XOR on regions of circular arcs (rational
+  circles), exactly and square-root-free, returning a queryable `XRegion`.
+  Validated on overlapping/nested/disjoint/co-circular disks for all four ops
+  plus a random-disk-pair fuzz.
+
+**In progress:** wiring arcs to the public bulge API and vertical-edge support
+(mixed arc+rectangle operands), exact chaining, and independent CGAL/sandwich
+verification gates. See [docs/README.md](docs/README.md) for the breakdown.
 
 ## Documentation
 
