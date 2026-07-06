@@ -13,36 +13,40 @@ use crate::traits::{ContourSource, PointRef, RegionSource, SegmentKind, SegmentV
 
 /// One closed boundary loop.
 ///
-/// `vertices[i]` is the `i`-th vertex; `bulges[i]` is the bulge of the edge
-/// leaving vertex `i` (edge `i → i+1 mod n`). `bulges` may be empty, meaning all
-/// edges are straight lines. Arc bulges are honored from milestone M8.
+/// `vertices[i]` is the `i`-th vertex. `edges[i]` is the **curve kind** of the
+/// edge leaving vertex `i` (edge `i → i+1 mod n`): [`SegmentKind::Line`], a DXF
+/// [`Arc`](SegmentKind::Arc), or a center-based [`ArcCenter`](SegmentKind::ArcCenter).
+/// `edges` may be **empty**, meaning every edge is straight; otherwise
+/// `edges.len() == vertices.len()`. Arc kinds are honored from milestone M8.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Contour<T> {
     pub vertices: Vec<[T; 2]>,
-    pub bulges: Vec<T>,
+    pub edges: Vec<SegmentKind<T>>,
     pub closed: bool,
 }
 
 impl<T: Scalar> Contour<T> {
     /// A straight-edged closed polygon from vertices.
     pub fn polygon(vertices: Vec<[T; 2]>) -> Self {
-        Contour { vertices, bulges: Vec::new(), closed: true }
+        Contour { vertices, edges: Vec::new(), closed: true }
     }
 
-    /// A closed contour with an explicit bulge per edge (`bulges.len() == n`).
+    /// A closed contour with an explicit curve kind per edge (`edges.len() == n`).
+    pub fn with_edges(vertices: Vec<[T; 2]>, edges: Vec<SegmentKind<T>>) -> Self {
+        assert_eq!(vertices.len(), edges.len(), "one edge kind per edge");
+        Contour { vertices, edges, closed: true }
+    }
+
+    /// A closed contour from DXF-style bulges (`bulge = tan(¼·included-angle)`,
+    /// `0 = straight`), converted to explicit edge kinds **at construction** —
+    /// so iteration never re-derives the kind (`bulges.len() == n`).
     pub fn with_bulges(vertices: Vec<[T; 2]>, bulges: Vec<T>) -> Self {
         assert_eq!(vertices.len(), bulges.len(), "one bulge per edge");
-        Contour { vertices, bulges, closed: true }
-    }
-
-    /// The bulge for edge `i` (0 when `bulges` is empty or the entry is zero).
-    fn bulge(&self, i: usize) -> Option<T> {
-        let b = self.bulges.get(i)?;
-        if is_zero(b) {
-            None
-        } else {
-            Some(b.clone())
-        }
+        let edges = bulges
+            .into_iter()
+            .map(|b| if is_zero(&b) { SegmentKind::Line } else { SegmentKind::Arc { bulge: b } })
+            .collect();
+        Contour { vertices, edges, closed: true }
     }
 
     /// Exact signed area × 2 of this contour alone (line-only; positive = CCW).
@@ -231,10 +235,8 @@ impl<T: Scalar> ContourSource for Contour<T> {
     fn segment(&self, i: usize) -> SegmentView<'_, T> {
         let n = self.vertices.len();
         let j = (i + 1) % n;
-        let kind = match self.bulge(i) {
-            None => SegmentKind::Line,
-            Some(b) => SegmentKind::Arc { bulge: b },
-        };
+        // Empty `edges` ⇒ all-straight; otherwise the stored kind (no is_zero).
+        let kind = self.edges.get(i).cloned().unwrap_or(SegmentKind::Line);
         SegmentView {
             start: PointRef::borrowed(&self.vertices[i][0], &self.vertices[i][1]),
             end: PointRef::borrowed(&self.vertices[j][0], &self.vertices[j][1]),
@@ -293,6 +295,40 @@ mod tests {
         v.reverse();
         let cw = Contour::polygon(v);
         assert_eq!(cw.orientation(), Orientation::Cw);
+    }
+
+    #[test]
+    fn with_edges_kinds_round_trip() {
+        // A mix the old bulge-vec couldn't represent: a line, a DXF bulge-arc, and
+        // an exact-friendly center-arc. Each kind must come back from segment().
+        let verts = vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+        let kinds = vec![
+            SegmentKind::Line,
+            SegmentKind::Arc { bulge: 0.5 },
+            SegmentKind::ArcCenter { cx: 2.0, cy: 4.0, ccw: true },
+            SegmentKind::Line,
+        ];
+        let c = Contour::with_edges(verts, kinds.clone());
+        for (i, want) in kinds.iter().enumerate() {
+            assert_eq!(&c.segment(i).kind, want, "edge {i}");
+        }
+        // An all-straight polygon keeps `edges` empty and yields Line everywhere.
+        let p = Contour::polygon(sq(0.0, 0.0, 3.0));
+        assert!(p.edges.is_empty());
+        for i in 0..4 {
+            assert_eq!(p.segment(i).kind, SegmentKind::Line);
+        }
+    }
+
+    #[test]
+    fn with_bulges_converts_to_explicit_kinds() {
+        // bulge 0 → Line, nonzero → Arc { bulge }; verified through segment().
+        let c = Contour::with_bulges(sq(0.0, 0.0, 2.0), vec![0.0, 0.25, 0.0, -0.5]);
+        assert_eq!(c.edges.len(), 4);
+        assert_eq!(c.segment(0).kind, SegmentKind::Line);
+        assert_eq!(c.segment(1).kind, SegmentKind::Arc { bulge: 0.25 });
+        assert_eq!(c.segment(2).kind, SegmentKind::Line);
+        assert_eq!(c.segment(3).kind, SegmentKind::Arc { bulge: -0.5 });
     }
 
     #[test]

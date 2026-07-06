@@ -13,7 +13,9 @@ use crate::geom::Point;
 use crate::scalar::Scalar;
 use std::borrow::Cow;
 
-/// How a boundary segment curves. `bulge = 0` (or `Line`) is a straight edge.
+/// How a boundary segment curves — a straight `Line` or one of two arc forms.
+/// The POD [`Contour`](crate::region::Contour) stores one of these per edge
+/// explicitly (no magic-zero convention).
 ///
 /// `Arc { bulge }` is the DXF convention (`bulge = tan(¼·included-angle)`, signed
 /// CCW-positive). `ArcCenter` is the exact-friendly alternative (a rational
